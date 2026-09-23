@@ -12,7 +12,8 @@ unchanged -- only the computational graph and the recommended sampler differ:
    The total log density is identical (sum over subjects); only the observed
    node is named ``y`` instead of ``y_1 ... y_Ns``.
 3. Sampling is meant to be driven through ``wk2_pymc_claude.sampling.sample``,
-   which defaults to the compiled ``nutpie`` NUTS backend when available.
+   which defaults to PyMC's built-in NUTS; compiled backends such as
+   ``nutpie`` are opt-in (they were slower and mixed worse in benchmarks).
 
 The NumPy reference modules (kernels, fitc, exact, simulation, windkessel) are
 byte-for-byte copies of the original port.
@@ -369,13 +370,13 @@ def build_wk2_common_delta_hierarchical_model(
 def build_wk2_shared_delta_hierarchical_model(
     data: WK2PopulationData,
     jitter: float = 1e-9,
-    mirror_stan_double_delta: bool = True,
+    mirror_stan_double_delta: bool = False,
 ):
     """Build the PyMC equivalent of STAN/WK2/WK2_shared_delta.stan.
 
-    The checked-in Stan file adds the pressure-discrepancy covariance block
-    twice. `mirror_stan_double_delta=True` preserves that behavior for direct
-    comparison with the current Stan code.
+    The pressure-discrepancy covariance block is added once, as in the Stan
+    file. `mirror_stan_double_delta=True` adds it twice, reproducing a bug the
+    Stan file had before 2026-09-23, for comparison with runs made with it.
     """
 
     pm, pt = _require_pymc()
@@ -506,7 +507,7 @@ def build_wk2_common_delta_hierarchical_exact_fast_model(
 def build_wk2_shared_delta_hierarchical_exact_fast_model(
     data: WK2PopulationData,
     jitter: float = 1e-9,
-    mirror_stan_double_delta: bool = True,
+    mirror_stan_double_delta: bool = False,
 ):
     """Build the exact shared-delta hierarchy with precomputed time differences."""
 
@@ -652,7 +653,7 @@ def build_wk2_shared_delta_hierarchical_fitc_model(
     inducing: Sequence[WK2InducingPoints],
     jitter: float = 1e-9,
     diag_jitter: float = 1e-9,
-    mirror_stan_double_delta: bool = True,
+    mirror_stan_double_delta: bool = False,
     stan_cholesky_logdet: bool = False,
 ):
     """Build a FITC approximation to `build_wk2_shared_delta_hierarchical_model`."""

@@ -2,7 +2,7 @@
 
 A drop-in companion to ``wk2_pymc`` with the same priors, bounds, and data
 classes. The differences are computational (see ``models`` docstring) plus a
-``sampling.sample`` helper that defaults to a compiled NUTS backend.
+``sampling.sample`` helper that defaults to PyMC's built-in NUTS sampler.
 """
 
 from .backend import configure_pytensor_blas

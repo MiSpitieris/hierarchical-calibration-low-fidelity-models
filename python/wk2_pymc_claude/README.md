@@ -70,8 +70,10 @@ against PyTensor's default behavior.
 - **FITC hierarchical likelihood** still loops per subject (Woodbury `Potential`
   terms are awkward to batch and were lower priority). Independent + dense paths
   get the wins above.
-- **Priors / bounds / `mirror_stan_double_delta`** behavior is preserved exactly,
-  including the Stan double-delta artifact behind its flag.
+- **Priors / bounds / `mirror_stan_double_delta`** behavior is preserved exactly.
+  The flag defaults to `False`, matching `WK2_shared_delta.stan`; `True`
+  reproduces the double-counted discrepancy block that file had before
+  2026-09-23.
 
 ## Validation
 

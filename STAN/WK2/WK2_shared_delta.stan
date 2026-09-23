@@ -43,22 +43,6 @@ functions {
         K[i,j] = alpha2 * exp(-dist2 * rho_inv2) + alpha_d2 * exp(-dist2 * rho_d_inv2);
         K[j,i] = K[i,j];
       }
-    }  
-
-    // K_delta - optimized to add directly to K matrix
-    // Add diagonal bias terms
-    for(i in 1:nP) {
-      K[i,i] = K[i,i] + alpha_d2;
-    }
-    
-    // Add off-diagonal bias terms
-    for (i in 1:(nP-1)){
-      for (j in (i+1):nP){
-        real dist2 = square(tP[i] - tP[j]);
-        real KB_ij = alpha_d2 * exp(-dist2 * rho_d_inv2);
-        K[i,j] = K[i,j] + KB_ij;
-        K[j,i] = K[j,i] + KB_ij;
-      }
     }
 
     // KPI - optimized

@@ -85,17 +85,17 @@ def main() -> int:
             new_models.build_wk2_common_delta_hierarchical_model(new_data, jitter=1e-6),
         ),
         (
-            "shared_delta (mirror double-delta)",
+            "shared_delta (single delta)",
             old_models.build_wk2_shared_delta_hierarchical_model(old_data, jitter=1e-6),
             new_models.build_wk2_shared_delta_hierarchical_model(new_data, jitter=1e-6),
         ),
         (
-            "shared_delta (single delta)",
+            "shared_delta (legacy double delta)",
             old_models.build_wk2_shared_delta_hierarchical_model(
-                old_data, jitter=1e-6, mirror_stan_double_delta=False
+                old_data, jitter=1e-6, mirror_stan_double_delta=True
             ),
             new_models.build_wk2_shared_delta_hierarchical_model(
-                new_data, jitter=1e-6, mirror_stan_double_delta=False
+                new_data, jitter=1e-6, mirror_stan_double_delta=True
             ),
         ),
     ]

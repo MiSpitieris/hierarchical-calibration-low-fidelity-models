@@ -20,9 +20,6 @@ knitr::opts_chunk$set(
   fig.height = 3,
   fig.align = 'center'
 )
-
-# Set working directory to project root for VS Code compatibility
-knitr::opts_knit$set(root.dir = "/Users/michailspitieris/Documents/claude_code/MTK_GP_for_LFM/Learning-Physics-between-DTs")
 ```
 
 ```{r}
@@ -34,7 +31,7 @@ library(ggplot2)
 library(latex2exp)
 rstan_options(auto_write = TRUE)
 options(mc.cores = 3) # allocate 3 cores (for each model we run 3 chains in parallel)
-# Working directory already set in root.dir 
+
 # Numerical simulator of the WK3 model
 source("WK_numerical_simulators/WK2and3_sim_fn.R")
 # Load flow data 
@@ -240,15 +237,11 @@ Cpost_common=post_common[,paste0("C.",1:length(Rtrue))]
 post_shared = data.frame(extract(fit_ysd))
 Rpost_shared=post_shared[,paste0("R.",1:length(Rtrue))]
 Cpost_shared=post_shared[,paste0("C.",1:length(Rtrue))]
-# indepedent 
-Rpost_ind = Cpost_ind =Rpost_ind_delta =Cpost_ind_delta = matrix(NA,nrow = nrow(Rpost_common), ncol = ncol(Rpost_common))
-
-for(i in 1:length(Rtrue)){
-  Rpost_ind[,i]=as.vector(post_nnd[[i]]$R)
-  Cpost_ind[,i]=as.vector(post_nnd[[i]]$C)
-  Rpost_ind_delta[,i]=as.vector(post_nwd[[i]]$R)
-  Cpost_ind_delta[,i]=as.vector(post_nwd[[i]]$C)
-}
+# independent (one column per individual; these fits keep more draws than the population fits)
+Rpost_ind = sapply(post_nnd, function(p) as.vector(p$R))
+Cpost_ind = sapply(post_nnd, function(p) as.vector(p$C))
+Rpost_ind_delta = sapply(post_nwd, function(p) as.vector(p$R))
+Cpost_ind_delta = sapply(post_nwd, function(p) as.vector(p$C))
 
 # 95% CIs
 R_par_pool_common_CI=data.frame(t(apply(Rpost_common,2,quantile, probs=c(0.025, 0.975))))
