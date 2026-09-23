@@ -24,10 +24,15 @@ shrinks their posterior uncertainty.
 Physics-informed kernel blocks (Windkessel):
 
 ```
-K_PP(t,t') = α² exp(-|t-t'|²/2ρ²)                                  # pressure–pressure
-K_PQ(t,t') = α²[1/R + 2C(t-t')/ρ²] exp(-|t-t'|²/2ρ²)              # pressure–flow
-K_QQ(t,t') = α²[1/R² + C²(2/ρ² - 4(t-t')²/ρ⁴)] exp(-|t-t'|²/2ρ²)  # flow–flow
+K_PP(t,t') = α² exp(-(t-t')²/ρ²)                                  # pressure–pressure
+K_PQ(t,t') = α²[1/R + 2C(t-t')/ρ²] exp(-(t-t')²/ρ²)              # pressure–flow
+K_QQ(t,t') = α²[1/R² + C²(2/ρ² - 4(t-t')²/ρ⁴)] exp(-(t-t')²/ρ²)  # flow–flow
 ```
+
+All Stan and Python kernels (and the discrepancy kernel `α_d² exp(-(t-t')²/ρ_d²)`)
+use this `exp(-(t-t')²/ρ²)` form. The notebooks' text writes the squared
+exponential as `exp(-(t-t')²/2ρ²)`, so a `ρ` in the code equals √2 times the `ρ`
+of that notation.
 
 ## Repository layout
 
@@ -39,6 +44,7 @@ WK_numerical_simulators/  WK3 numerical simulator used to generate data
 Data/                     inflow data, posterior samples, RMSE/reduction results (.rds)
 Figs/                     exported figures
 python/                   Python / PyMC port and amortized-inference extension
+  paper_notebooks/        the *.Rmd notebooks in Python (same Stan models, run with CmdStanPy)
   wk2_pymc/               faithful PyMC port of the independent WK2 Stan models
   wk2_pymc_claude/        efficiency-tuned twin (batched-Cholesky hierarchical likelihood)
     amortized/            simulation-based amortized inference (NPE / FMPE via sbi)
@@ -91,6 +97,18 @@ rmarkdown::render("WK_simulation_study_appendix.Rmd") # appendix
 rmarkdown::render("WK_real_data_predictions.Rmd")     # real-data predictions
 ```
 
+### Python / CmdStan (no R needed)
+
+[`python/paper_notebooks/`](python/paper_notebooks/README.md) reproduces every
+R Markdown notebook in Python, running the same Stan models through CmdStanPy:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r python/requirements-paper.txt
+.venv/bin/python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.32.2')"
+.venv/bin/jupyter lab python/paper_notebooks
+```
+
 ### Python / PyMC
 
 ```bash
@@ -110,11 +128,15 @@ jupyter lab python/notebooks
 ## MCMC diagnostics
 
 Convergence targets: **R-hat < 1.1**, **ESS > 400**, and zero divergent
-transitions. Tuning guidelines by complexity:
+transitions. `WK_simulation_study.Rmd` runs 3 chains (`seed = 123`) with:
 
-- Individual models: `adapt_delta = 0.90`, `iter = 2000`
-- Common-δ: `adapt_delta = 0.95`, `stepsize = 0.01`
-- Shared-δ: `adapt_delta = 0.999`, `stepsize = 0.001`, `warmup = 1500`
+- Individual models (no-δ, individual-δ): `iter = 2000`, `warmup = 1000`,
+  `adapt_delta = 0.90`, `max_treedepth = 12`
+- Hierarchical models (common-δ, shared-δ): `iter = 1000`, `warmup = 500`,
+  `adapt_delta = 0.95`, `max_treedepth = 12`
+
+The model fits in the other notebooks use Stan's default sampler settings with
+3 chains (`iter = 1000`, or `iter = 2000` in the two toy-example notebooks).
 
 ## Citation
 

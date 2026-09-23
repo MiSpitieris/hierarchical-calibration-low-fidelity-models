@@ -11,6 +11,9 @@ __pycache__/
 .pytensor/
 .matplotlib/
 
+# CmdStan executables compiled by python/paper_notebooks
+.stan_build/
+
 # OS cruft
 .DS_Store
 
