@@ -1,0 +1,138 @@
+# Physics-Informed Multi-Task Gaussian Process Priors for Low-Fidelity Models
+
+Bayesian calibration and correction of **low-fidelity computer models** with
+**physics-informed Gaussian process (PI-GP) priors**, extended to the
+**multi-task / hierarchical** setting where information is shared across many
+units, and to **amortized inference** for fast per-unit posteriors.
+
+This repository builds on the framework introduced in
+[*Bayesian Calibration of Imperfect Computer Models using Physics-Informed
+Priors*](https://www.jmlr.org/papers/volume24/22-0676/22-0676.pdf) (JMLR, 2023),
+extending it from a single unit to populations of units and adding a
+simulation-based amortized-inference path.
+
+## Idea
+
+A cheap, misspecified **low-fidelity model** (2-element Windkessel, WK2) is
+calibrated against **high-fidelity "reality"** (3-element Windkessel, WK3). A
+physics-informed GP prior encodes the low-fidelity physics directly in the
+covariance, while a discrepancy term `δ(t)` absorbs the fidelity gap. Sharing
+physical parameters and discrepancy structure across units (multi-task /
+hierarchical modeling) recovers the high-fidelity physical parameters **and**
+shrinks their posterior uncertainty.
+
+Physics-informed kernel blocks (Windkessel):
+
+```
+K_PP(t,t') = α² exp(-|t-t'|²/2ρ²)                                  # pressure–pressure
+K_PQ(t,t') = α²[1/R + 2C(t-t')/ρ²] exp(-|t-t'|²/2ρ²)              # pressure–flow
+K_QQ(t,t') = α²[1/R² + C²(2/ρ² - 4(t-t')²/ρ⁴)] exp(-|t-t'|²/2ρ²)  # flow–flow
+```
+
+## Repository layout
+
+```
+STAN/                     Stan models (toy, WK2, WK2_periodic)
+  WK2/                     no-δ, individual-δ, common-δ, shared-δ (+ prediction variants)
+*.Rmd                      R Markdown notebooks reproducing the study + appendices
+WK_numerical_simulators/  WK3 numerical simulator used to generate data
+Data/                     inflow data, posterior samples, RMSE/reduction results (.rds)
+Figs/                     exported figures
+python/                   Python / PyMC port and amortized-inference extension
+  wk2_pymc/               faithful PyMC port of the independent WK2 Stan models
+  wk2_pymc_claude/        efficiency-tuned twin (batched-Cholesky hierarchical likelihood)
+    amortized/            simulation-based amortized inference (NPE / FMPE via sbi)
+  notebooks/              interactive PyMC notebooks (nodelta / delta / hierarchical)
+  validate_*.py           numerical-equivalence and correctness checks
+```
+
+## Model variants
+
+| Variant           | Discrepancy `δ(t)` | Sharing across units |
+|-------------------|--------------------|----------------------|
+| no-δ              | none               | none (individual)    |
+| individual-δ      | per-unit GP        | none (individual)    |
+| common-δ          | shared parameters  | hierarchical         |
+| shared-δ          | per-unit GP        | hierarchical         |
+
+## Inference paths
+
+1. **MCMC (NUTS)** — Stan (R) and PyMC (Python), for all variants including the
+   hierarchical/multi-task models. This is the reference posterior.
+2. **Amortized (simulation-based)** — a single conditional flow (NPE / FMPE,
+   `sbi`) maps a unit's data to its posterior with one forward pass, trained
+   once and reused. See `python/wk2_pymc_claude/AMORTIZATION.md`.
+
+### Status of the amortized extension
+
+- ✅ **Single-unit** amortized inference (nodelta / delta) — implemented in
+  `python/wk2_pymc_claude/amortized/` with an MLP-embedded NPE/FMPE estimator and
+  an analytic `mu_wk2` conjugacy hybrid (`CONJUGACY.md`).
+- 🚧 **Multi-task / hierarchical** amortized inference — designed in
+  `AMORTIZATION_POPULATION.md` (train `q(θ_s | x_s, ψ)` conditioned on population
+  hyperparameters `ψ`, plug in the NUTS `ψ`-posterior at inference). **Active
+  development target of this repository.**
+
+## Setup
+
+### R / Stan
+
+```r
+install.packages(c("rstan", "ggplot2", "latex2exp", "ggpubr"))
+rstan::rstan_options(auto_write = TRUE)
+options(mc.cores = parallel::detectCores() - 1)
+```
+
+Reproduce the study:
+
+```r
+rmarkdown::render("WK_simulation_study.Rmd")          # main simulation study
+rmarkdown::render("WK_simulation_study_appendix.Rmd") # appendix
+rmarkdown::render("WK_real_data_predictions.Rmd")     # real-data predictions
+```
+
+### Python / PyMC
+
+```bash
+python3 -m pip install -r python/requirements.txt            # PyMC models
+python3 -m pip install -r python/requirements-notebooks.txt  # + Jupyter notebooks
+python3 -m pip install torch sbi                             # amortized inference
+```
+
+Validate the Python port and run notebooks:
+
+```bash
+python3 python/validate_wk2_independent.py
+python3 python/validate_wk2_claude.py
+jupyter lab python/notebooks
+```
+
+## MCMC diagnostics
+
+Convergence targets: **R-hat < 1.1**, **ESS > 400**, and zero divergent
+transitions. Tuning guidelines by complexity:
+
+- Individual models: `adapt_delta = 0.90`, `iter = 2000`
+- Common-δ: `adapt_delta = 0.95`, `stepsize = 0.01`
+- Shared-δ: `adapt_delta = 0.999`, `stepsize = 0.001`, `warmup = 1500`
+
+## Citation
+
+If you use this code, please cite the JMLR paper it builds on:
+
+```bibtex
+@article{spitieris2023bayesian,
+  title   = {Bayesian Calibration of Imperfect Computer Models using Physics-Informed Priors},
+  author  = {Spitieris, Michail and Steinsland, Ingelin},
+  journal = {Journal of Machine Learning Research},
+  volume  = {24},
+  number  = {19},
+  pages   = {1--39},
+  year    = {2023},
+  url     = {https://www.jmlr.org/papers/volume24/22-0676/22-0676.pdf}
+}
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

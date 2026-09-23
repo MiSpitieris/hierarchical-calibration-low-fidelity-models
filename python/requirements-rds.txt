@@ -1,0 +1,3 @@
+# Optional dependency for reading R .rds files directly from Python.
+# This pure-Python reader works for Data/Inflow_time.rds in this repository.
+rdata
