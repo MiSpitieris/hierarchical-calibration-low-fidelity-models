@@ -39,12 +39,15 @@ of that notation.
 ```
 STAN/                     Stan models (toy, WK2, WK2_periodic)
   WK2/                     no-δ, individual-δ, common-δ, shared-δ (+ prediction variants)
+STAN_optimized/           faster, numerically equivalent versions of STAN/ (1.7–4.6× per gradient)
 *.Rmd                      R Markdown notebooks reproducing the study + appendices
 WK_numerical_simulators/  WK3 numerical simulator used to generate data
 Data/                     inflow data, posterior samples, RMSE/reduction results (.rds)
 Figs/                     exported figures
 python/                   Python / PyMC port and amortized-inference extension
   paper_notebooks/        the *.Rmd notebooks in Python (same Stan models, run with CmdStanPy)
+  paper_notebooks_optimized/  the same notebooks running STAN_optimized/
+  experiments/            beyond the paper: HMC scaling test, amortized two-stage inference (GPU)
   wk2_pymc/               faithful PyMC port of the independent WK2 Stan models
   wk2_pymc_claude/        efficiency-tuned twin (batched-Cholesky hierarchical likelihood)
     amortized/            simulation-based amortized inference (NPE / FMPE via sbi)

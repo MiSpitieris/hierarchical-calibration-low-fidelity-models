@@ -7,6 +7,8 @@ comes from prior-predictive training?
 
 Reads on top of [AMORTIZATION.md](AMORTIZATION.md) (the base amortized-NPE
 design) and [CONJUGACY.md](CONJUGACY.md) (the `mu_wk2` hybrid).
+[AMORTIZATION_SCALING.md](AMORTIZATION_SCALING.md) covers what this design leaves
+open as the number of individuals grows, and proposes two additions.
 
 ---
 
