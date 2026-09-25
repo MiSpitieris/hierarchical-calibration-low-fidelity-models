@@ -1,0 +1,84 @@
+# Optimized Stan models
+
+Faster versions of every model in [`STAN/`](../STAN), with the same folder
+layout and file names. Each file keeps its original's data, parameters, priors
+and outputs, so it is a drop-in replacement: point `stan(file = ...)` in R, or
+`sr.stan(...)` in the Python notebooks, at `STAN_optimized/...` instead of
+`STAN/...`.
+
+## What changed
+
+1. **Data-only terms are computed once.** The time differences, and in the
+   periodic models every `sin`/`cos` term (they depend only on the times and
+   the period `p`), are computed in `transformed data` instead of at every
+   gradient evaluation.
+2. **No repeated work inside a covariance entry.** Each exponential is computed
+   once and reused, the flow–pressure block is the transpose of the
+   pressure–flow block, and the kernels are whole-matrix expressions.
+3. **Repeated time points are evaluated once.** The kernels are computed on the
+   distinct times and then expanded to the observations. The two cardiac cycles
+   share a time grid, so the simulation study needs about a quarter of the
+   exponentials, and the toy data (3 replicates) about a ninth.
+4. **Hierarchical models.** In common-δ models the discrepancy block is computed
+   once when all individuals share their pressure times (and period). The
+   likelihood is evaluated per individual as each covariance is built, instead
+   of first storing every Cholesky factor.
+5. **Prediction programs.** The training covariance of each posterior draw is
+   factorized once and reused for the flow predictions (the originals
+   factorized it twice), and the prediction-time differences are data. The
+   random draws are made in the original order.
+6. **Toy models** use Stan's `gp_exp_quad_cov`, which has analytic gradients,
+   and `add_diag` instead of adding a full diagonal matrix.
+
+The files also use the current array syntax (`array[N] real x`), so they run on
+Stan 2.33 and later as well as on 2.32. The originals need 2.32 or earlier.
+
+## Bug fixed
+
+Both periodic prediction programs (`WK2_per_nodelta_pred.stan`,
+`WK2_per_delta_pred.stan`) passed the pressure test times `tP_pred` where the
+flow test times `tI_pred` belong, so flow was predicted at the wrong times. The
+optimized versions use `tI_pred`. This changes only the flow predictions of the
+real-data appendix; the real test data have different pressure and flow times.
+
+## Verification
+
+Every model was run next to its original with CmdStan 2.32.2:
+
+- **Fitting models (17):** at posterior draws from a short run of the original,
+  the log density agrees to 4e-14 and its gradient to 3e-12 (relative), and the
+  parameters and outputs have the same names in the same order.
+- **Prediction programs (4):** with the same seed and the paper's posteriors
+  the prediction draws agree to 2e-6 (relative). The predictive means and 95%
+  intervals over 1,500 draws agree to 1e-7 mmHg and 2e-4 ml/min. The periodic
+  programs were compared with `tI_pred = tP_pred`, the times the originals use.
+
+## Speed
+
+CmdStan time per gradient evaluation (per leapfrog step), 1 chain, same data,
+seed and settings for both versions:
+
+| Model | `STAN/` (ms) | `STAN_optimized/` (ms) | Speed-up |
+|---|---:|---:|---:|
+| `toy/toy_delta` | 0.091 | 0.053 | 1.7× |
+| `toy/toy_common_delta` | 0.79 | 0.44 | 1.8× |
+| `toy/toy_shared_delta` | 0.78 | 0.44 | 1.8× |
+| `toy/toy_shared_delta_pred` | 2.53 | 1.28 | 2.0× |
+| `WK2/WK2_nodelta` | 0.62 | 0.18 | 3.4× |
+| `WK2/WK2_delta` | 0.55 | 0.18 | 3.1× |
+| `WK2/WK2_common_delta` | 3.37 | 1.44 | 2.3× |
+| `WK2/WK2_shared_delta` | 2.55 | 1.51 | 1.7× |
+| `WK2_periodic/WK2_per_nodelta` | 1.22 | 0.27 | 4.6× |
+| `WK2_periodic/WK2_delta_per` | 1.27 | 0.29 | 4.4× |
+| `WK2_periodic/WK2_common_delta_per` | 10.1 | 2.30 | 4.4× |
+| `WK2_periodic/WK2_shared_delta_per` | 10.3 | 2.30 | 4.5× |
+
+A full run of the prediction programs with 1,500 posterior draws took 3.1 s →
+0.9 s (`WK2_delta_pred`) and 1.8 s → 0.5 s (`WK2_per_delta_pred`).
+
+## Not changed
+
+The prediction programs condition on the data without subtracting the prior
+mean (`mu_wk2`, and `mu_wk2 / R` for flow) that the fitted models use. This is
+kept as in the originals; check it against the prediction equations in the
+paper's Appendix C.2.
