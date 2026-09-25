@@ -180,6 +180,21 @@ def boxplots(ax, values, methods, ylabel, var="x"):
     ax.spines[["top", "right"]].set_visible(False)
 
 
+def pit_grid(pit_values, methods=METHODS, var="x", bins=10):
+    """PIT histograms, one panel per method; the dashed line is a flat histogram."""
+
+    fig, axes = plt.subplots(1, len(methods), figsize=(2.6 * len(methods), 2.8), sharey=True)
+    for ax, m in zip(axes, methods):
+        values = np.asarray(pit_values[m])
+        ax.hist(values, bins=bins, range=(0, 1), color=COLORS[m], alpha=0.5, edgecolor=COLORS[m])
+        ax.axhline(len(values) / bins, color="black", ls="--", lw=1)
+        ax.set_title(label(m, var), fontsize=10)
+        ax.set_xlabel("PIT")
+    axes[0].set_ylabel("individuals")
+    fig.tight_layout()
+    return fig
+
+
 def trace_plot(fit, names, ncols=4):
     """Trace of each named draw column per chain (like ``rstan::stan_trace``)."""
 

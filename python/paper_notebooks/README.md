@@ -16,7 +16,8 @@ instead of rstan, so they need neither R nor root access.
 | `WK_real_data_predictions.Rmd` | [`WK_real_data_predictions.ipynb`](WK_real_data_predictions.ipynb) | Real-data predictions, Appendix |
 
 The notebooks are saved with their outputs, so the results can be read without
-running them.
+running them. [`../paper_notebooks_optimized/`](../paper_notebooks_optimized/README.md)
+has the same notebooks running the faster, equivalent models in `STAN_optimized/`.
 
 ## Setup
 
@@ -76,13 +77,18 @@ took 1–2 minutes, `toy_appendix` 13, `large_scale_exp` and
   and the true curve in the flow figure is the 0.95-scaled inflow the data were
   simulated from.
 - `WK_real_data_predictions` also plots the flow predictions and the R
-  posteriors, which the R version skips.
+  posteriors, which the R version skips. The periodic prediction programs in
+  `STAN/` make the flow predictions at the pressure test times, so that figure
+  is off in time; the version in `../paper_notebooks_optimized/` is correct.
 - `WK_simulation_study` computes the uncertainty-reduction table, which is
   `eval=FALSE` in the R version.
 
 ## Files
 
 - `rcompat.py`: R's random number generator, `seq(by = )`, index rounding and `.rds` reading
-- `windkessel.py`: port of `WK_numerical_simulators/WK2and3_sim_fn.R`
+- `windkessel.py`: port of `WK_numerical_simulators/WK2and3_sim_fn.R`, plus the
+  WK2 parameters that best fit a given pressure curve
 - `stan_runner.py`: CmdStan setup, compilation into `.stan_build/` (git-ignored) and rstan-style sampling
 - `plots.py`: the notebooks' figures
+- `scoring.py`: CRPS of predictive draws, and coverage, width and PIT values of
+  parameter posteriors, used by `../paper_notebooks_optimized/`
