@@ -1,5 +1,8 @@
 # Amortized inference across subjects — design note
 
+*2026-09-25: superseded by [AMORTIZATION_SCALING.md](AMORTIZATION_SCALING.md) and the implementation in
+`python/experiments/`; kept as the record of the single-subject design (`amortized/`, which needs `sbi`).*
+
 Goal: learn **one** inference network `q_η(φ_s | D_s)` that maps a single
 subject's data `D_s = (tP, tI, yP, yI)` to an approximate posterior over that
 subject's WK2 parameters `φ_s`, trained once and reused per subject with a

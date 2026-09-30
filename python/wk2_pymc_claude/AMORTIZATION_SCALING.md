@@ -110,7 +110,8 @@ What this gives:
 - **The evidence.** The mean of the unnormalized weights is an unbiased estimate of the evidence
   p(x_m | ·). That is useful for comparing models, e.g. common against shared δ.
 - **The μ_wk2 hybrid still applies.** Weight with the likelihood marginalized over μ_wk2, then draw
-  μ_wk2 from its Gaussian conditional (`recover_mu_wk2`).
+  μ_wk2 from its Gaussian conditional (`recover_mu_wk2`). (Not used by `wk_amortized.py`, which puts
+  μ_wk2 in the flow.)
 
 ## 5. Addition 2: take ψ out of NUTS with a two-stage fit
 
@@ -165,7 +166,7 @@ There are two options:
 |---|---|---|---|---|
 | NUTS (current) | nothing | in every gradient | yes | grows with N (§2) |
 | AMORTIZATION_POPULATION.md | θ_m given ψ | in the NUTS fit for ψ | ψ yes, θ_m approximate | full fit still needed for ψ |
-| §4 + §5 | θ_m under p₁ | importance weights | yes, with the k̂ check | one forward pass per individual, then a cheap stage 2 |
+| §4 + §5 | θ_m under p₁ | importance weights | stage 1 yes, with the k̂ check; stage 2 only as the number of stage-1 draws grows | one forward pass per individual, then a cheap stage 2 |
 | set network for ψ | θ_m and ψ | no | no | one forward pass |
 
 All of them target the same factorization (§1). They differ in which factor is learned and in
@@ -177,7 +178,8 @@ where the exact likelihood comes in.
    go small). The amortized model should target the prior the paper will use.
 2. **Model:** shared δ with a separate σ for each individual (§6).
 3. **Training:** WK2 + δ simulations under p₁, i.e. the validation track of AMORTIZATION.md. Reuse
-   `amortized/` (`AmortizedWK2Spec`, `train_npe`, `sbc`, `compare_to_nuts`).
+   `amortized/` (`AmortizedWK2Spec`, `train_npe`, `sbc`, `compare_to_nuts`). (The example wrote its
+   own module, `wk_amortized.py`, on zuko instead.)
 4. **Reference:** NUTS on the 50-individual population of the scaling notebook, rerun with the
    corrected prior.
 5. **Measure:**
@@ -192,7 +194,9 @@ where the exact likelihood comes in.
 
 [`python/experiments/WK_amortized_two_stage.ipynb`](../experiments/WK_amortized_two_stage.ipynb)
 implements §4–§6 on the WK2 model with discrepancy, running on one GPU. The code is in
-[`python/experiments/wk_amortized.py`](../experiments/wk_amortized.py).
+[`python/experiments/wk_amortized.py`](../experiments/wk_amortized.py). Its p1 is the paper's
+individual prior except for μ_wk2 ~ N(110, 30²) in place of the data-dependent N(mean(y_P), 20²),
+which cannot be amortized as it stands; the NUTS references use the same p1.
 
 - **Stage 1 (§4) works.** A neural spline flow was trained in 8 minutes on fresh simulations.
   - It needed data features from the two replicate cycles (means, half-differences, the log RMS of
@@ -201,35 +205,52 @@ implements §4–§6 on the WK2 model with discrepancy, running on one GPU. The 
     wrong.
   - The exact correction fixes this. Adaptive importance sampling (a Student-t fitted to the
     weighted draws, mixed with the flow) handles the individuals with k̂ > 0.7. The result matches
-    NUTS on all nine parameters, for all 50 individuals in 20 s.
+    NUTS on all nine parameters, for all 50 individuals in 20 s. (The NUTS fallback of §4 is applied
+    only when one is supplied, and never in the focused rounds; no run so far has needed it.)
 - **Stage 2 had to change.**
   - The Gibbs version of §5 mixes badly when τ is small; it is the centred parametrization.
   - The notebook instead samples ψ from its marginal posterior. The marginal likelihood of ψ is
     estimated from each individual's stage-1 draws (as Arruda et al. do), and each individual is
     then drawn by resampling its stage-1 draws.
   - The stage-1 prior is refocused around the population for a few rounds.
-- **The small-τ risk of §5 is real.** The corrected prior lets τ become small: at N = 50,
-  τ_R ≈ 0.04 on the logit scale.
+- **The small-τ risk of §5 is real, and the sampler was the larger part of it.** The corrected prior
+  lets τ become small: at N = 50, τ_R ≈ 0.04 on the logit scale.
   - Each individual then rests on a few dozen effective stage-1 draws.
-  - The population parameters still agree with NUTS, but individual medians are off by up to 0.8
-    NUTS standard deviations (0.17 at N = 15).
-  - Making stage 2 exact for tight populations is the open problem.
+  - With stage 2 run to convergence (R-hat ≤ 1.01, ESS ≥ 400), the population parameters and the
+    individuals agree with NUTS: individual medians within 0.05 NUTS standard deviations at N = 15
+    (largest 0.14) and 0.04–0.06 at N = 50 (largest 0.28), widths within 10%. The earlier fixed-length
+    run had individuals off by up to 0.8 sd at N = 50; that was the sampler.
+  - Stage 2 remains consistent only as the number of stage-1 draws grows; `ess_per_individual` is the
+    diagnostic.
 - **Cost:**
 
   | | N = 15 | N = 50 | N = 500 |
   |---|---|---|---|
-  | amortized (after 8 min of training) | 2.5 min | 6.4 min | 20 min |
-  | NUTS, same model | 15 min | 105 min | not run |
+  | amortized (after 8 min of training; stage 2 run to convergence) | 6.3 min | 12.9 min | 15.7 min |
+  | of which stage 1 | 6 s | 20 s | 214 s |
+  | NUTS, same model | 20 min | 105 min | not run |
 
 - **Coverage of the physical values falls as N grows** once the population prior can learn a small
-  spread. NUTS and the amortized fit agree on this. The 95% intervals contain the true R for 87%, 50%
-  and 17% of individuals at N = 15, 50 and 500, and the true C for 87%, 30% and 23%. See
-  `PAPER_NOTES.md`, 1.1.
-- **Where the model is right, the amortized fit is calibrated**
+  spread. NUTS and the amortized fit agree on this. With NUTS the 95% intervals contain the true R and
+  C for 87% of individuals at N = 15 and for 50% and 30% at N = 50; the amortized fits give 93%, 48% and
+  26% for R and 87%, 32% and 16% for C at N = 15, 50 and 500 (this run; the coverage notebook gave 24%
+  and 19% at N = 500, and runs differ by up to 0.12). See `PAPER_NOTES.md`, 1.1.
+- **Where the model is right, the intervals have their nominal coverage or more**
   ([`WK_amortized_coverage.ipynb`](../experiments/WK_amortized_coverage.ipynb), part A). On data from
-  the hierarchical model, 95% coverage is 0.91–0.97 with τ = 0.19. With τ = 0.05 it is conservative
-  (0.98–1.00), because stage 2 overestimates a small τ. In these tests, the small-τ approximation errs on
-  the safe side.
+  the hierarchical model, 95% coverage is 0.91–0.97 with τ = 0.19. With τ = 0.05 it is 0.98–1.00,
+  consistent with stage 2 overestimating a small τ. This is coverage at two fixed values of ψ (8
+  replicates at N = 50, one data set at N = 500), not simulation-based calibration over the
+  hyperprior, so "calibrated" is not the right word for it.
+- **Why τ collapses on WK3: the likelihood, not the prior.** With no prior on τ at all, the marginal
+  likelihood of τ_R from the stage-1 draws (only R pooled, μ profiled out) falls monotonically from
+  τ ≈ 0 on the 50 WK3 individuals, by 5 log-units at the true spread of 0.19, and the penalty is a sum
+  over individuals; on 50 individuals simulated from the model it is flat. The individual WK2+δ
+  posteriors on WK3 data have accurate centres (rank correlation 0.76 with the physical R, spread
+  0.17 against 0.14) but a posterior sd of 0.67: the population model sees centres that agree far
+  more than their stated uncertainties allow, and concludes τ = 0. Conservative individual intervals
+  plus pooling collapse the spread. A floor on τ from prior knowledge prevents it, and the data can
+  only widen it; the floor has to be hard, since a soft lognormal prior was overwhelmed at N = 500.
+  (Session scratchpad `tau_likelihood.py`; to be moved into the coverage notebook.)
 - **Stage 2 now runs until it converges, and that exposed a weakness.** The chains are extended in blocks
   until the rank-normalized R-hat of every population parameter is below 1.01 and its bulk and tail ESS are
   at least 400. Fits that fail at the cap are marked.
@@ -238,8 +259,18 @@ implements §4–§6 on the WK2 model with discrepancy, running on one GPU. The 
   - Most likely these are the fits with a very small population spread. There the stage-1 draws estimate
     the marginal likelihood poorly, and the random walk mixes badly.
   - The fixed-length version returned such fits without a warning.
-  - Stage 2 needs a better sampler for this regime. Its target is a smooth function of (μ, log τ), so
-    gradient-based HMC with autograd is the obvious candidate.
+  - **HMC was tried and is not better** (`stage2_collapsed(sampler="hmc")`, compared with the random
+    walk on the same 12 saved sets of final stage-1 draws: 8 tight and 2 moderate replicates at N = 50,
+    the τ = 0.05 fixed fit at N = 50, and the unlucky-anchor cut at N = 500). The two samplers give the
+    same posteriors everywhere (median shifts 0.00–0.06 posterior sd, largest 0.11). Under the rule
+    (R-hat ≤ 1.01, ESS ≥ 400) the random walk converged in 10 of 12 and HMC in 9 of 12; the failures are
+    marginal (tail ESS 156–333, or R-hat 1.01–1.02), fall on different sets for the two samplers, and all
+    sit in the heavy lower tail of log τ. HMC needs 4–25× fewer iterations, but each costs 10 gradient
+    evaluations, so on the GPU its wall time equals the random walk's at N = 50 and is 3× longer at
+    N = 500 with the cut's 32 chains (39 min against about 12). It also has divergent transitions
+    (0.02–0.3%); longer trajectories (20 leapfrog steps, target acceptance 0.9–0.95) remove them and
+    converge on the replicate that failed, at 2–4× the time. The random walk stays the default. The residual failures all involve the τ → 0 tail,
+    which a floor on τ from prior knowledge removes.
   - Between reruns, coverage at N = 50 varies by up to 0.12, because GPU non-determinism is amplified by the
     Monte Carlo stages.
 - **The population spread can come from anchors.** A few individuals with measured values give a posterior
@@ -248,6 +279,12 @@ implements §4–§6 on the WK2 model with discrepancy, running on one GPU. The 
   0.94–0.97. It fails when the anchors happen to be similar. With the cut, stage 2 runs 32 chains
   (4 per τ value), so a fit at N = 500 takes about 35 minutes instead of about 20. Stage 1 is the same for
   every anchor set and could be shared between them.
+- **Flow matching is not a better stage-1 estimator here**
+  ([`WK_flow_matching.ipynb`](../experiments/WK_flow_matching.ipynb)). It trains 2.6× faster but fits slightly
+  worse (0.08 nats), is a worse proposal on the WK3 data (48% of individuals need adaptation, against none for
+  the spline flow), and its densities cost 14–100× the spline flow's, so stage 1 is about 20× slower per
+  individual. A Student-t kernel mixture on its draws removes the density cost but is a poorer proposal still.
+  After adaptation all four arms give the same posteriors.
 - **The under-coverage on WK3 comes from the model, not from the inference.**
   - Under misspecification, τ is learned too small, and the centre of C carries the low-fidelity bias.
   - Holding τ at a realistic spread (0.2) and correcting the centre with 3–10 anchor individuals

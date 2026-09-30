@@ -18,8 +18,13 @@ calibrated against **high-fidelity "reality"** (3-element Windkessel, WK3). A
 physics-informed GP prior encodes the low-fidelity physics directly in the
 covariance, while a discrepancy term `δ(t)` absorbs the fidelity gap. Sharing
 physical parameters and discrepancy structure across units (multi-task /
-hierarchical modeling) recovers the high-fidelity physical parameters **and**
-shrinks their posterior uncertainty.
+hierarchical modeling) narrows their posterior intervals several-fold. Whether
+the narrowed intervals still contain the physical values depends on the
+population prior: the discrepancy makes each unit's interval wide, a population
+model that learns the between-unit spread from such intervals collapses it, so
+the prior needs a floor on that spread, and the pooled centre is the
+low-fidelity model's best fit rather than the physical value (see
+`python/experiments/` and `python/wk2_pymc_claude/AMORTIZATION_SCALING.md`, §9).
 
 Physics-informed kernel blocks (Windkessel):
 
@@ -39,7 +44,7 @@ of that notation.
 ```
 STAN/                     Stan models (toy, WK2, WK2_periodic)
   WK2/                     no-δ, individual-δ, common-δ, shared-δ (+ prediction variants)
-STAN_optimized/           faster, numerically equivalent versions of STAN/ (1.7–4.6× per gradient)
+STAN_optimized/           faster versions of STAN/ with the same log densities (1.7–4.6× per gradient; its README lists the one behavioural fix)
 *.Rmd                      R Markdown notebooks reproducing the study + appendices
 WK_numerical_simulators/  WK3 numerical simulator used to generate data
 Data/                     inflow data, posterior samples, RMSE/reduction results (.rds)
@@ -68,19 +73,26 @@ python/                   Python / PyMC port and amortized-inference extension
 
 1. **MCMC (NUTS)** — Stan (R) and PyMC (Python), for all variants including the
    hierarchical/multi-task models. This is the reference posterior.
-2. **Amortized (simulation-based)** — a single conditional flow (NPE / FMPE,
-   `sbi`) maps a unit's data to its posterior with one forward pass, trained
-   once and reused. See `python/wk2_pymc_claude/AMORTIZATION.md`.
+2. **Amortized two-stage (GPU)** — a conditional normalizing flow trained on
+   simulations proposes each unit's parameters; importance sampling with the
+   exact PI-GP likelihood corrects them (stage 1, exact up to Monte Carlo error,
+   with Pareto k̂ as the check); the population parameters are then sampled from
+   a marginal likelihood estimated from those draws (stage 2, consistent as the
+   number of stage-1 draws grows). See `python/experiments/` and
+   `python/wk2_pymc_claude/AMORTIZATION_SCALING.md`.
 
 ### Status of the amortized extension
 
-- ✅ **Single-unit** amortized inference (nodelta / delta) — implemented in
-  `python/wk2_pymc_claude/amortized/` with an MLP-embedded NPE/FMPE estimator and
-  an analytic `mu_wk2` conjugacy hybrid (`CONJUGACY.md`).
-- 🚧 **Multi-task / hierarchical** amortized inference — designed in
-  `AMORTIZATION_POPULATION.md` (train `q(θ_s | x_s, ψ)` conditioned on population
-  hyperparameters `ψ`, plug in the NUTS `ψ`-posterior at inference). **Active
-  development target of this repository.**
+- **Current:** `python/experiments/wk_amortized.py` and its notebooks: the
+  two-stage method above for the hierarchical WK2 model with discrepancy,
+  checked against NUTS, with the coverage study and the anchor-based remedies.
+  Its open problem is the stage-2 sampler when the population spread is small.
+  A flow-matching estimator (`wk_flow_matching.py`) was tried and is not better
+  for this model.
+- **Earlier, kept for reference:** the single-unit NPE/FMPE path in
+  `python/wk2_pymc_claude/amortized/` (needs `torch` and `sbi`, which the
+  repository's `.venv` does not install) and the design notes `AMORTIZATION.md`,
+  `AMORTIZATION_POPULATION.md` and `CONJUGACY.md`.
 
 ## Setup
 
@@ -131,7 +143,11 @@ jupyter lab python/notebooks
 ## MCMC diagnostics
 
 Convergence targets: **R-hat < 1.1**, **ESS > 400**, and zero divergent
-transitions. `WK_simulation_study.Rmd` runs 3 chains (`seed = 123`) with:
+transitions. The posteriors saved in `Data/` were produced with 3 chains of
+1,000 iterations (2,000 in the two toy notebooks) and Stan's default sampler
+settings. `WK_simulation_study.Rmd` now carries the longer settings below and
+has not been re-run with them (`CHANGES.md`); its Python version has. It runs
+3 chains (`seed = 123`) with:
 
 - Individual models (no-δ, individual-δ): `iter = 2000`, `warmup = 1000`,
   `adapt_delta = 0.90`, `max_treedepth = 12`
@@ -151,7 +167,7 @@ If you use this code, please cite the JMLR paper it builds on:
   author  = {Spitieris, Michail and Steinsland, Ingelin},
   journal = {Journal of Machine Learning Research},
   volume  = {24},
-  number  = {19},
+  number  = {108},
   pages   = {1--39},
   year    = {2023},
   url     = {https://www.jmlr.org/papers/volume24/22-0676/22-0676.pdf}

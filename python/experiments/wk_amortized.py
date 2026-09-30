@@ -12,7 +12,8 @@ Implements the plan in ``python/wk2_pymc_claude/AMORTIZATION_SCALING.md``:
    their marginal posterior, estimated from the stage-1 draws, and then each
    individual (``stage2`` is the Gibbs version of Lunn et al. 2013, which mixes
    poorly when the population spread is small). Its chains run until R-hat and
-   ESS pass;
+   ESS pass. Stage 2 is consistent as the number of stage-1 draws grows, not
+   exact: ``ess_per_individual`` is its diagnostic;
 4. ``fit_population``: iterated focusing of the stage-1 prior on the population,
    so that enough stage-1 draws fall where a tight population puts its mass;
 5. anchors: ``anchor_population`` learns the population spread from a few
@@ -21,8 +22,10 @@ Implements the plan in ``python/wk2_pymc_claude/AMORTIZATION_SCALING.md``:
 
 The per-individual model is the paper's WK2 PI-GP with a pressure discrepancy
 (``STAN/WK2/WK2_delta.stan``): squared-exponential kernels exp(-d^2 / rho^2),
-mean mu_wk2 for pressure and mu_wk2 / R for flow. Parameters are handled on an
-unconstrained scale z (columns in the order of ``PARAMS``).
+mean mu_wk2 for pressure and mu_wk2 / R for flow. The prior p1 is the paper's
+individual prior except for mu_wk2 ~ N(110, 30^2), which replaces the
+data-dependent N(mean(y_P), 20^2). Parameters are handled on an unconstrained
+scale z (columns in the order of ``PARAMS``).
 """
 
 from __future__ import annotations
@@ -409,20 +412,22 @@ def stage1(estimator, y, tP, tI, n_proposals=20_000, n_keep=5_000, rng=None, gen
     importance sampling follow: a multivariate Student-t is fitted to the
     (weighted) draws and the proposal becomes a defensive mixture of that t and
     the flow. Returns a dict with the resampled draws (n_keep, 9), the plain flow
-    draws, k-hat, the effective sample size and the proposal used.
+    draws (None when ``init`` is given), k-hat, the effective sample size and the
+    proposal used.
     """
 
     rng = np.random.default_rng() if rng is None else rng
     log_p = log_prior if prior is None else prior.log_prob
     y32 = y.float()
-    z, lq = estimator.sample_and_log_prob(y32, n_proposals)
-    flow_draws = z[:n_keep]
     if init is None:
+        z, lq = estimator.sample_and_log_prob(y32, n_proposals)
+        flow_draws = z[:n_keep]
         lw, w, ess, khat = _weights(log_lik(z, y, tP, tI) + log_p(z) - lq)
         proposal = "flow"
     else:
-        z = torch.as_tensor(init, device=z.device, dtype=z.dtype)
-        w, khat, proposal = np.full(z.shape[0], 1 / z.shape[0]), math.inf, "from init"
+        z = torch.as_tensor(init, device=y.device, dtype=torch.float64)
+        flow_draws = None
+        w, ess, khat, proposal = np.full(z.shape[0], 1 / z.shape[0]), float(z.shape[0]), math.inf, "from init"
     for r in range(rounds):
         if khat <= max_khat:
             break
@@ -445,7 +450,7 @@ def stage1(estimator, y, tP, tI, n_proposals=20_000, n_keep=5_000, rng=None, gen
 
 # --------------------------------------------------------------------------- stage 2: collapsed
 
-HMC_DEFAULTS = dict(n_leap=10, iterations=1000, max_iterations=8000)  # stage2_collapsed(sampler="hmc")
+HMC_DEFAULTS = dict(n_leap=10, iterations=1000, max_iterations=8000, delta=0.8)  # stage2_collapsed(sampler="hmc")
 
 def _diagnostics(psi: np.ndarray, group: np.ndarray, cols: list):
     """Rank-normalized split R-hat, bulk ESS and tail ESS (Vehtari et al. 2021) of the
@@ -501,7 +506,10 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
     target, with gradients by autograd: Stan's warm-up (500 iterations, a mass
     matrix per group of chains, step sizes per chain by dual averaging), then blocks
     as above, the first of ``hmc_options["iterations"]`` iterations
-    (``HMC_DEFAULTS`` gives the defaults).
+    (``HMC_DEFAULTS`` gives the defaults, including the target acceptance rate
+    ``delta`` of the step-size adaptation). With HMC, ``thin`` is 1 and
+    ``max_iterations`` comes from ``hmc_options``; the arguments of that name are
+    not used.
     """
 
     gen = torch.Generator(device=device).manual_seed(seed)
@@ -645,13 +653,13 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
         block, total, first = iterations - warmup, warmup, warmup
     elif sampler == "hmc":
         opts = dict(HMC_DEFAULTS, **(hmc_options or {}))
-        n_leap, thin, max_iterations = opts["n_leap"], 1, opts["max_iterations"]
+        n_leap, thin, max_iterations, delta = opts["n_leap"], 1, opts["max_iterations"], opts["delta"]
         lp, g = value_and_grad(u)
         minv, lm = hmc_metric(None)
         eps = torch.full((n_chains,), 0.1, **dt)
         # Stan's warm-up: step size alone, then windows that also estimate the metric, then step size alone
         for length, update in [(75, False), (25, True), (50, True), (100, True), (200, True), (50, False)]:
-            u, lp, g, eps, hist, _, _ = hmc(u, lp, g, eps, minv, lm, length, n_leap, adapt=True)
+            u, lp, g, eps, hist, _, _ = hmc(u, lp, g, eps, minv, lm, length, n_leap, adapt=True, delta=delta)
             if update:
                 minv, lm = hmc_metric(torch.stack(hist))
         block, total, first = opts["iterations"], 500, 500
@@ -674,7 +682,7 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
             cov = proposal_cov(torch.as_tensor(psi, **dt).transpose(0, 1))                # re-adapt from this block
         else:
             minv, lm = hmc_metric(torch.as_tensor(psi, **dt).transpose(0, 1))
-            u, lp, g, eps, _, _, _ = hmc(u, lp, g, eps, minv, lm, 50, n_leap, adapt=True)
+            u, lp, g, eps, _, _, _ = hmc(u, lp, g, eps, minv, lm, 50, n_leap, adapt=True, delta=delta)
             total += 50
         block = total - first
     keys = [f"mu_{p}" for p in names] + [f"tau_{p}" for p in names]
@@ -713,7 +721,8 @@ def fit_population(estimator, Y, tP, tI, rounds=3, n_proposals=20_000, n_focused
 
     ``Y``: (N, n) data on the device. ``fallback(i)``, if given, returns n_keep
     exact draws of z under p1 (e.g. from NUTS) for an individual whose k-hat stays
-    above 0.7 in the first stage 1. Returns the final stage-2 result with the
+    above 0.7 in the first stage 1; the focused rounds apply no fallback and only
+    log their largest k-hat. Returns the final stage-2 result with the
     stage-1 diagnostics and one summary row per round. ``tau_prior`` is passed to
     ``stage2_collapsed``, and so are the options in ``stage2`` (e.g. ``{"sampler": "hmc"}``). With ``keep_draws``, the result also holds the final
     stage-1 draws (``draws``) and their prior (``prior``), for running stage 2 again.

@@ -9,12 +9,12 @@ so the setup described there applies (CmdStan 2.32).
 |---|---|
 | [`WK_hierarchical_scaling.ipynb`](WK_hierarchical_scaling.ipynb) | Does HMC stay practical for the paper's two hierarchical WK models as the number of individuals grows from 9 to 50? |
 | [`WK_amortized_two_stage.ipynb`](WK_amortized_two_stage.ipynb) | Can the hierarchical WK model with discrepancy be fitted with amortized inference, exactly, and what happens to coverage of the physical values once the population prior can learn a small spread? |
-| [`WK_amortized_coverage.ipynb`](WK_amortized_coverage.ipynb) | Is the amortized fit calibrated on data simulated from the model itself, why do the WK3 posteriors miss the physical values (and θ*), and which fixes restore coverage: a realistic fixed τ, a weakly informed τ prior, anchor individuals, a realistic τ together with anchors, or the spread and the bias both learned from anchors? |
+| [`WK_amortized_coverage.ipynb`](WK_amortized_coverage.ipynb) | Do the amortized intervals have their nominal coverage on data simulated from the model itself, why do the WK3 posteriors miss the physical values (and θ*), and which fixes restore coverage: a realistic fixed τ, a weakly informed τ prior, anchor individuals, a realistic τ together with anchors, or the spread and the bias both learned from anchors? |
 | [`WK_flow_matching.ipynb`](WK_flow_matching.ipynb) | Is flow matching (FMPE) a better stage-1 proposal than the spline flow once the cost of its densities is counted, used directly or through a Student-t kernel mixture on its draws? |
 
 The amortized notebook follows the plan in
 [`../wk2_pymc_claude/AMORTIZATION_SCALING.md`](../wk2_pymc_claude/AMORTIZATION_SCALING.md)
-and needs an NVIDIA GPU (the coverage notebook uses all of them) and two more packages:
+and needs an NVIDIA GPU (the coverage notebook uses all of them) and a few more packages:
 
 ```bash
 .venv/bin/pip install -r python/experiments/requirements.txt
@@ -36,7 +36,8 @@ and needs an NVIDIA GPU (the coverage notebook uses all of them) and two more pa
   that stage 1 uses. Its densities come from an ODE with the exact divergence. `KernelProposal` turns the
   draws of any estimator into a Student-t kernel mixture with an exact, cheap density.
 - `stan/`: the same models in Stan, for the NUTS references.
-  - `wk2_individual_p1.stan`: one individual under the broad prior p1.
+  - `wk2_individual_p1.stan`: one individual under the broad prior p1: the paper's individual
+    priors, with μ_wk2 ~ N(110, 30²) in place of the data-dependent N(mean(y_P), 20²).
   - `wk2_hierarchical.stan`: the hierarchical model, with the corrected
     population prior (logit-normal R and C, log-normal discrepancy
     hyperparameters, separate noise levels for each individual).

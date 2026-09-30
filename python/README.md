@@ -118,7 +118,7 @@ The notebooks are:
 - `python/notebooks/02_pi_wk2_delta_simulated_pymc.ipynb`
 - `python/notebooks/03_pi_wk2_hierarchical_simulated_pymc.ipynb`
 
-Both notebooks use widget sliders for simulated-data exploration. PyMC sampling
+The notebooks use widget sliders for simulated-data exploration. PyMC sampling
 is disabled by default; set `RUN_SAMPLER = True` in the sampling cell when you
 want to run NUTS.
 

@@ -81,4 +81,4 @@ A full run of the prediction programs with 1,500 posterior draws took 3.1 s →
 The prediction programs condition on the data without subtracting the prior
 mean (`mu_wk2`, and `mu_wk2 / R` for flow) that the fitted models use. This is
 kept as in the originals; check it against the prediction equations in the
-paper's Appendix C.2.
+paper's Appendix A.2 (eqs. 15–16).
