@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hiercal"
+version = "1.0.0"
+description = "Hierarchical Bayesian calibration of low-fidelity models with physics-informed Gaussian process priors"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Michail Spitieris" }, { name = "Ingelin Steinsland" }]
+dependencies = [
+    "numpy>=2.5",
+    "scipy>=1.18",
+    "pandas>=3.0",
+    "matplotlib>=3.11",
+    "cmdstanpy>=1.3",
+    "rdata>=1.1",
+    "arviz>=1.3",
+    "arviz-stats>=1.3",
+]
+
+[project.optional-dependencies]
+# the amortized two-stage scheme (Section 7, Appendix SM8); install a CUDA build of PyTorch for your system
+amortized = ["torch>=2.14", "zuko>=1.6"]
+# running the notebooks, also from the Makefile
+notebooks = ["jupyterlab>=4.6", "ipykernel>=7.3", "ipywidgets>=8.1", "nbconvert>=7.17", "nbformat>=5.10"]
+
+[project.urls]
+Repository = "https://github.com/MiSpitieris/hierarchical-calibration-low-fidelity-models"
+
+[tool.setuptools.packages.find]
+where = ["src"]
