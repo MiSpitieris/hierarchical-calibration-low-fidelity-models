@@ -1,5 +1,8 @@
-// Optimized version of STAN/WK2/WK2_nodelta_pred.stan: same data, parameters, priors and
-// outputs; see STAN_optimized/README.md for what changed.
+// Optimized version of the original model STAN/WK2/WK2_nodelta_pred.stan: same data, parameters, priors and
+// outputs plus the posterior draws of mu_wk2; see STAN_optimized/README.md for what changed.
+// The prediction equations (paper App. A.2, eqs. 15-16) condition on y - mu, where mu is the
+// PI-GP prior mean [mu_wk2; mu_wk2 / R] of the fitted model, and add the mean back at the
+// test points. The original program left mu out on both sides.
 functions {
   // Distinct values of t (in order of first appearance) and the position of
   // each t[i] among them. Repeated time points, such as two cardiac cycles on
@@ -107,6 +110,7 @@ data {
   vector[N_samples] sigmaI;
   vector[N_samples] R;
   vector[N_samples] C;
+  vector[N_samples] mu_wk2;
 }
 transformed data {
   int N = nP + nI;
@@ -157,10 +161,12 @@ generated quantities {
       matrix[N, nP_pred] v_pred;
       L_K[n] = cholesky_decompose(add_diag(K[idx, idx], append_row(rep_vector(square(sigmaP[n]), nP),
                                                                    rep_vector(square(sigmaI[n]), nI))));
-      K_div_y[n] = mdivide_right_tri_low(mdivide_left_tri_low(L_K[n], y)', L_K[n])';
+      // residual y - mu under this draw's prior mean
+      vector[N] r = y - append_row(rep_vector(mu_wk2[n], nP), rep_vector(mu_wk2[n] / R[n], nI));
+      K_div_y[n] = mdivide_right_tri_low(mdivide_left_tri_low(L_K[n], r)', L_K[n])';
       qT_p = append_col(KP_x[:, idxP], KPI_x[:, idxI]);
       v_pred = mdivide_left_tri_low(L_K[n], qT_p');
-      f_P = multi_normal_rng(qT_p * K_div_y[n], add_diag(k_PP(D2_pP_pP, rho[n], alpha[n]) - crossprod(v_pred), 1e-6));
+      f_P = multi_normal_rng(rep_vector(mu_wk2[n], nP_pred) + qT_p * K_div_y[n], add_diag(k_PP(D2_pP_pP, rho[n], alpha[n]) - crossprod(v_pred), 1e-6));
       for (np in 1:nP_pred) {
         y_P[n, np] = normal_rng(f_P[np], sigmaP[n]);
       }
@@ -170,7 +176,7 @@ generated quantities {
       matrix[nI_pred, mI] KI_x = k_II(D2_pI_I, rho[n], alpha[n], R[n], C[n]);
       matrix[nI_pred, N] qT_I = append_col(KIP_x[:, idxP], KI_x[:, idxI]);
       matrix[N, nI_pred] v_pred = mdivide_left_tri_low(L_K[n], qT_I');
-      f_I = multi_normal_rng(qT_I * K_div_y[n], add_diag(k_II(D2_pI_pI, rho[n], alpha[n], R[n], C[n]) - crossprod(v_pred), 1e-6));
+      f_I = multi_normal_rng(rep_vector(mu_wk2[n] / R[n], nI_pred) + qT_I * K_div_y[n], add_diag(k_II(D2_pI_pI, rho[n], alpha[n], R[n], C[n]) - crossprod(v_pred), 1e-6));
       for (np in 1:nI_pred) {
         y_I[n, np] = normal_rng(f_I[np], sigmaI[n]);
       }

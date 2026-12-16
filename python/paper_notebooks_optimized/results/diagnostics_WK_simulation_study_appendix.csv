@@ -1,0 +1,1 @@
+notebook,model,fit,chains,iter,warmup,adapt_delta,max_treedepth,divergent,max_treedepth_hit,max_rhat,max_rhat_parameter,min_ess_bulk,min_ess_tail,parameters,seconds

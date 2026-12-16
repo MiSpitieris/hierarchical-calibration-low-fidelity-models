@@ -1,5 +1,5 @@
 // Covariance of (pressure at tP, flow at tI) for the WK2 PI-GP with a pressure
-// discrepancy, with the kernels of STAN/WK2/WK2_delta.stan: exp(-d^2 / rho^2).
+// discrepancy, with the kernels of STAN_optimized/WK2/WK2_delta.stan: exp(-d^2 / rho^2).
 matrix wk2_cov(vector tP, vector tI, real R, real C, real rho, real alpha, real rho_d, real alpha_d,
                real sigmaP, real sigmaI) {
   int nP = rows(tP);

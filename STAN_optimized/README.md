@@ -1,10 +1,23 @@
 # Optimized Stan models
 
-Faster versions of every model in [`STAN/`](../STAN), with the same folder
-layout and file names. Each file keeps its original's data, parameters, priors
-and outputs, so it is a drop-in replacement: point `stan(file = ...)` in R, or
-`sr.stan(...)` in the Python notebooks, at `STAN_optimized/...` instead of
-`STAN/...`.
+The Stan models of the paper. They are faster versions of the models of the
+paper's original R code (folder `STAN/`, which is in the history of this
+repository), with the same folder layout and file names. Each file keeps its
+original's data, parameters, priors and outputs. The one exception is the
+prediction programs, which also need the posterior draws of `mu_wk2` (see Bugs
+fixed). The notebooks run them with CmdStan 2.32 through
+`python/paper_notebooks/stan_runner.py`.
+
+| Folder | Models | Used in |
+|---|---|---|
+| `toy/` | the toy example | Section 5.1, Appendices SM3 and SM5 |
+| `WK2/` | WK2 with physics-informed priors, squared exponential kernels | Section 5.2, Appendices SM4.3 and SM7.6 |
+| `WK2_periodic/` | the same with periodic kernels | Section 6, Appendix SM4.4 |
+
+The four fitting programs of each folder are the four models of Table 1:
+`*nodelta*` (individual, no δ), `*_delta*` (individual), `*common_delta*`
+(hierarchical, common δ) and `*shared_delta*` (hierarchical δ). The `*_pred`
+programs make the predictions from posterior draws.
 
 ## What changed
 
@@ -33,9 +46,23 @@ and outputs, so it is a drop-in replacement: point `stan(file = ...)` in R, or
 The files also use the current array syntax (`array[N] real x`), so they run on
 Stan 2.33 and later as well as on 2.32. The originals need 2.32 or earlier.
 
-## Bug fixed
+## Bugs fixed
 
-Both periodic prediction programs (`WK2_per_nodelta_pred.stan`,
+**The prior mean in the predictions (2026-10-02).** The four WK prediction
+programs (`WK2_delta_pred`, `WK2_nodelta_pred` and the periodic versions)
+computed V*ᵀ(K + S)⁻¹y: they never subtracted the fitted models' prior mean
+μ = [μ_wk2; μ_wk2 / R] from the data nor added it back at the test points,
+which is a prediction under a zero prior mean. They now implement the prediction
+equations of Appendix SM1.2, conditioning on y − μ and adding μ_wk2
+(pressure) or μ_wk2 / R (flow) at the test points, and they take the posterior
+draws of `mu_wk2` as an extra data vector (stored for every model in `Data/`).
+On the paper's posteriors the fixed programs match the exact Gaussian
+conditional; the pressure RMSE of the model without δ falls from 9.49 to 7.41
+(simulation) and from 9.15 to 8.75 (real data), the δ models change by
+0.01–0.2, and the flow predictions change for every model. Table 2 of the paper
+uses the fixed programs.
+
+**Flow test times.** Both periodic prediction programs (`WK2_per_nodelta_pred.stan`,
 `WK2_per_delta_pred.stan`) passed the pressure test times `tP_pred` where the
 flow test times `tI_pred` belong, so flow was predicted at the wrong times. The
 optimized versions use `tI_pred`. This changes only the flow predictions of the
@@ -43,15 +70,16 @@ real-data appendix; the real test data have different pressure and flow times.
 
 ## Verification
 
-Every model was run next to its original with CmdStan 2.32.2:
+Every model was run next to its original in `STAN/` with CmdStan 2.32.2:
 
 - **Fitting models (17):** at posterior draws from a short run of the original,
   the log density agrees to 4e-14 and its gradient to 3e-12 (relative), and the
   parameters and outputs have the same names in the same order.
-- **Prediction programs (4):** with the same seed and the paper's posteriors
-  the prediction draws agree to 2e-6 (relative). The predictive means and 95%
-  intervals over 1,500 draws agree to 1e-7 mmHg and 2e-4 ml/min. The periodic
-  programs were compared with `tI_pred = tP_pred`, the times the originals use.
+- **Prediction programs (4):** before the prior-mean fix, with the same seed
+  and the paper's posteriors the prediction draws agreed to 2e-6 (relative),
+  and the predictive means and 95% intervals over 1,500 draws to 1e-7 mmHg and
+  2e-4 ml/min (the periodic programs compared with `tI_pred = tP_pred`, the
+  times the originals use). After the fix they differ by design; see Bugs fixed.
 
 ## Speed
 
@@ -76,9 +104,3 @@ seed and settings for both versions:
 A full run of the prediction programs with 1,500 posterior draws took 3.1 s →
 0.9 s (`WK2_delta_pred`) and 1.8 s → 0.5 s (`WK2_per_delta_pred`).
 
-## Not changed
-
-The prediction programs condition on the data without subtracting the prior
-mean (`mu_wk2`, and `mu_wk2 / R` for flow) that the fitted models use. This is
-kept as in the originals; check it against the prediction equations in the
-paper's Appendix A.2 (eqs. 15–16).

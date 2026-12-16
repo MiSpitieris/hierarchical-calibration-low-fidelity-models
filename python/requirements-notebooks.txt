@@ -1,5 +1,0 @@
--r requirements.txt
-jupyterlab
-ipywidgets
-matplotlib
-rdata

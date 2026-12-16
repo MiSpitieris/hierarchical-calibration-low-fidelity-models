@@ -4,7 +4,10 @@ Predictions are scored with the continuous ranked probability score of a
 distribution F at a value y, ``CRPS(F, y) = E|X - y| - E|X - X'| / 2`` for
 independent X, X' ~ F: a strictly proper scoring rule in the units of y (lower
 is better) that rewards distributions that are sharp and centred on y at the
-same time.
+same time. ``nlpd`` gives the log score of a normal approximation to the
+predictive distribution, and ``pi_coverage`` the coverage of its prediction
+intervals; the ``_noisy`` versions score a new noisy observation of a known
+curve, with the expectation over the noise computed exactly.
 
 Parameters of the misspecified low-fidelity model are judged by the coverage
 and width of their posterior intervals (``calibration``) instead: their
@@ -70,6 +73,38 @@ def covers(draws, truth, level=0.95):
 
     lower, upper = interval(draws, level)
     return (lower <= truth) & (truth <= upper)
+
+
+def nlpd(draws, y):
+    """Negative log predictive density of ``y`` (the log score, in nats; lower is better) under the normal
+    distribution with the mean and variance of ``draws`` along the first axis."""
+
+    draws = np.asarray(draws, dtype=float)
+    mean, var = draws.mean(axis=0), draws.var(axis=0, ddof=1)
+    return 0.5 * np.log(2 * np.pi * var) + (y - mean) ** 2 / (2 * var)
+
+
+def nlpd_noisy(draws, truth, sigma):
+    """Expected ``nlpd`` of ``draws`` for a new observation ``truth + N(0, sigma^2)``. Exact, since
+    ``E(y - m)^2 = (truth - m)^2 + sigma^2``."""
+
+    draws = np.asarray(draws, dtype=float)
+    mean, var = draws.mean(axis=0), draws.var(axis=0, ddof=1)
+    return 0.5 * np.log(2 * np.pi * var) + ((truth - mean) ** 2 + sigma ** 2) / (2 * var)
+
+
+def pi_coverage(draws, y, level=0.95):
+    """1 where ``y`` lies in the central prediction interval of ``draws`` at ``level``, else 0, per column."""
+
+    return covers(draws, y, level).astype(float)
+
+
+def pi_coverage_noisy(draws, truth, sigma, level=0.95):
+    """Probability that a new observation ``truth + N(0, sigma^2)`` lies in the central prediction interval of
+    ``draws`` at ``level``, per column (the expected coverage, exact)."""
+
+    lower, upper = interval(draws, level)
+    return ndtr((upper - truth) / sigma) - ndtr((lower - truth) / sigma)
 
 
 def calibration(draws, truths, levels=LEVELS):

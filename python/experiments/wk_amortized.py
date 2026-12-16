@@ -1,6 +1,6 @@
 """Amortized two-stage inference for hierarchical WK2 PI-GP models.
 
-Implements the plan in ``python/wk2_pymc_claude/AMORTIZATION_SCALING.md``:
+The parts of the scheme (Sections 4 and 7 of the paper):
 
 1. a conditional normalizing flow q(z | y) for one individual's posterior under a
    broad prior p1, trained on simulations from the model (GPU);
@@ -18,10 +18,18 @@ Implements the plan in ``python/wk2_pymc_claude/AMORTIZATION_SCALING.md``:
    so that enough stage-1 draws fall where a tight population puts its mass;
 5. anchors: ``anchor_population`` learns the population spread from a few
    individuals with measured physical values, which stage 2 then takes as given
-   (a cut), and ``anchor_correct`` removes the bias of the population centre.
+   (a cut), and ``anchor_correct`` removes the bias of the population centre;
+6. ``population="paper"`` (``stage2_collapsed``, ``fit_population``,
+   ``sample_hierarchical``): R and C follow the paper's population prior, a
+   half-normal that starts at mu with mu ~ U(0.5, 2) and tau ~ U(1, 2), instead of a
+   normal on the logit scale (``POPULATIONS``). Its upper tail needs a wider p1 range
+   of R and C than the paper's individual models use (``set_phys_range``); every
+   flow records the range it was trained on, ``load_estimator`` restores it and
+   ``stage1`` refuses a flow trained on another range. The Gibbs ``stage2`` and the
+   anchor functions support the normal population only.
 
 The per-individual model is the paper's WK2 PI-GP with a pressure discrepancy
-(``STAN/WK2/WK2_delta.stan``): squared-exponential kernels exp(-d^2 / rho^2),
+(``STAN_optimized/WK2/WK2_delta.stan``): squared-exponential kernels exp(-d^2 / rho^2),
 mean mu_wk2 for pressure and mu_wk2 / R for flow. The prior p1 is the paper's
 individual prior except for mu_wk2 ~ N(110, 30^2), which replaces the
 data-dependent N(mean(y_P), 20^2). Parameters are handled on an unconstrained
@@ -44,7 +52,8 @@ STAN_DIR = Path(__file__).resolve().parent / "stan"
 BUILD_DIR = Path(__file__).resolve().parent / ".stan_build"
 
 PARAMS = ["R", "C", "rho", "alpha", "rho_d", "alpha_d", "mu_wk2", "sigmaP", "sigmaI"]
-PHYS_RANGE = (0.5, 3.0)   # support of R and C, as in the paper's individual models
+PHYS_RANGE = (0.5, 3.0)   # support of R and C under p1, as in the paper's individual models (see set_phys_range)
+LEGACY_RANGE = (0.5, 3.0)  # the range of every flow saved before flows recorded their range
 NOISE_MAX = 20.0          # sigmaP, sigmaI ~ U(0, 20)
 RHO_MIN = 0.05            # lower bound of the PI-GP length scale
 MU_PRIOR = (110.0, 30.0)  # mu_wk2 ~ N(110, 30^2)
@@ -60,7 +69,26 @@ POOLED = {  # name: (m0, s0, t0)
 }
 POOLED_IDX = [PARAMS.index(p) for p in POOLED]
 
+# Population families of the pooled parameters (``population`` of stage2_collapsed and fit_population).
+# "normal": N(mu, tau^2) on the z scale, with the hyperpriors of POOLED.
+# "range": the paper's prior for R and C (STAN_optimized/WK2/WK2_shared_delta.stan): x = mu + tau |nu|, nu ~ N(0, 1), on
+# the natural scale, a half-normal that starts at mu, with mu ~ U(RANGE_HYPER["mu"]) and tau ~ U(RANGE_HYPER["tau"])
+# and no upper bound. Under p1, x is limited to PHYS_RANGE; stage 2 reports the population mass that this cuts off.
+POPULATIONS = {
+    "logit-normal": {p: "normal" for p in POOLED},
+    "paper": {"R": "range", "C": "range", "rho_d": "normal", "alpha_d": "normal"},
+}
+RANGE_HYPER = {"mu": (0.5, 2.0), "tau": (1.0, 2.0)}
+
 _LOG_2PI = math.log(2 * math.pi)
+
+
+def set_phys_range(lo: float, hi: float) -> None:
+    """Set the support (lo, hi) of R and C under p1. A flow only works with the range it was trained on: the
+    range is recorded in ``Estimator.config``, set by ``load_estimator`` and checked by ``stage1``."""
+
+    global PHYS_RANGE
+    PHYS_RANGE = (float(lo), float(hi))
 
 
 def stan_model(name: str):
@@ -246,9 +274,12 @@ def data_features(y: torch.Tensor, nP: int = 24, nI: int = 28) -> torch.Tensor:
 class Estimator(torch.nn.Module):
     """q(z | y): an MLP embedding of standardized data features and a neural spline flow."""
 
-    def __init__(self, f_shift, f_scale, z_shift, z_scale, embed=64, transforms=6, hidden=(256, 256)):
+    def __init__(self, f_shift, f_scale, z_shift, z_scale, embed=64, transforms=6, hidden=(256, 256),
+                 phys_range=None):
         super().__init__()
-        self.config = dict(embed=embed, transforms=transforms, hidden=tuple(hidden))
+        # phys_range: the range of R and C the flow is trained on (the current PHYS_RANGE by default)
+        self.config = dict(embed=embed, transforms=transforms, hidden=tuple(hidden),
+                           phys_range=tuple(float(v) for v in (phys_range or PHYS_RANGE)))
         for name, v in dict(f_shift=f_shift, f_scale=f_scale, z_shift=z_shift, z_scale=z_scale).items():
             self.register_buffer(name, torch.as_tensor(v, dtype=torch.float32))
         n = self.f_shift.numel()
@@ -296,7 +327,8 @@ def train(estimator, draw, validation, epochs=30, per_epoch=1_000_000, batch=409
         z_tr, y_tr = draw(per_epoch)
         z_tr, y_tr = z_tr.float(), y_tr.float()
         estimator.train()
-        for i in range(steps_per_epoch):
+        # simulate() drops rows whose covariance fails, so an epoch can hold fewer pairs than requested
+        for i in range(min(steps_per_epoch, z_tr.shape[0] // batch)):
             idx = slice(i * batch, (i + 1) * batch)
             loss = -estimator.log_prob(z_tr[idx], y_tr[idx]).mean()
             opt.zero_grad()
@@ -376,30 +408,44 @@ def _student_t(mean, cov, df, n, generator):
 class FocusedPrior:
     """A stage-1 prior concentrated where the population puts its mass.
 
-    Normal on the z scale for the pooled components (``center``, ``scale``: one
-    value per entry of ``POOLED``), p1 for the others. Used for a second round of
-    stage 1 once a first pass of stage 2 has located the population.
+    Normal on the z scale for the focused pooled components (``center``, ``scale``:
+    one value per entry of ``POOLED``), p1 for the others. ``focused`` (one boolean
+    per entry of ``POOLED``, all by default) selects the pooled components to focus;
+    the unfocused ones keep p1, and their ``center`` and ``scale`` are ignored. Used
+    for a second round of stage 1 once a first pass of stage 2 has located the
+    population.
     """
 
-    def __init__(self, center, scale):
-        self.center = np.asarray(center, dtype=float)
-        self.scale = np.asarray(scale, dtype=float)
+    def __init__(self, center, scale, focused=None):
+        self.focused = np.ones(len(POOLED), dtype=bool) if focused is None else np.asarray(focused, dtype=bool)
+        self.center = np.where(self.focused, np.asarray(center, dtype=float), 0.0)
+        self.scale = np.where(self.focused, np.asarray(scale, dtype=float), 1.0)
 
-    def _pooled(self, zp):
+    def _pooled(self, z):
+        """Log density of the pooled components of z (..., 9), per component (..., P)."""
+        zp = z[..., POOLED_IDX]
         if isinstance(zp, torch.Tensor):
             c = torch.as_tensor(self.center, device=zp.device, dtype=zp.dtype)
             s = torch.as_tensor(self.scale, device=zp.device, dtype=zp.dtype)
-            return -0.5 * ((zp - c) / s) ** 2 - torch.log(s) - 0.5 * _LOG_2PI
-        return -0.5 * ((zp - self.center) / self.scale) ** 2 - np.log(self.scale) - 0.5 * _LOG_2PI
+            normal = -0.5 * ((zp - c) / s) ** 2 - torch.log(s) - 0.5 * _LOG_2PI
+            if self.focused.all():
+                return normal
+            p1 = log_prior_components(z)[..., POOLED_IDX]
+            return torch.where(torch.as_tensor(self.focused, device=zp.device), normal, p1)
+        normal = -0.5 * ((zp - self.center) / self.scale) ** 2 - np.log(self.scale) - 0.5 * _LOG_2PI
+        if self.focused.all():
+            return normal
+        p1 = log_prior_components(torch.as_tensor(z)).numpy()[..., POOLED_IDX]
+        return np.where(self.focused, normal, p1)
 
     def log_prob(self, z: torch.Tensor) -> torch.Tensor:
         comps = log_prior_components(z)
-        comps[..., POOLED_IDX] = self._pooled(z[..., POOLED_IDX])
+        comps[..., POOLED_IDX] = self._pooled(z)
         return comps.sum(-1)
 
     def pooled_log_prob(self, z: np.ndarray) -> np.ndarray:
         """Log density of the pooled components, per component (numpy, for stage 2)."""
-        return self._pooled(z[..., POOLED_IDX])
+        return self._pooled(z)
 
 
 def stage1(estimator, y, tP, tI, n_proposals=20_000, n_keep=5_000, rng=None, generator=None,
@@ -416,6 +462,11 @@ def stage1(estimator, y, tP, tI, n_proposals=20_000, n_keep=5_000, rng=None, gen
     proposal used.
     """
 
+    config = getattr(estimator, "config", None)
+    flow_range = tuple((config if isinstance(config, dict) else {}).get("phys_range", LEGACY_RANGE))
+    if flow_range != PHYS_RANGE:
+        raise ValueError(f"the flow was trained with R and C in {flow_range}, but PHYS_RANGE is {PHYS_RANGE} "
+                         "(see set_phys_range and load_estimator)")
     rng = np.random.default_rng() if rng is None else rng
     log_p = log_prior if prior is None else prior.log_prob
     y32 = y.float()
@@ -452,6 +503,46 @@ def stage1(estimator, y, tP, tI, n_proposals=20_000, n_keep=5_000, rng=None, gen
 
 HMC_DEFAULTS = dict(n_leap=10, iterations=1000, max_iterations=8000, delta=0.8)  # stage2_collapsed(sampler="hmc")
 
+
+def _log_ratio_fn(zp: torch.Tensor, lp1: torch.Tensor, rc: list):
+    """The population density of stage 2 relative to the stage-1 prior.
+
+    ``zp``: stage-1 draws of the pooled components on the z scale (N, S, P);
+    ``lp1``: log p1' of those components (N, S); ``rc``: the components with the
+    paper's range prior, the others are normal on the z scale. Returns a function of
+    (mu, tau), each (rows, P), giving log p_hier(z_mj | psi) - log p1'(z_mj) as
+    (rows, N, S), and the draws on the scale of the population (natural for ``rc``).
+    For a range component, p_hier on the z scale is the half-normal density of
+    x = lo + (hi - lo) sigmoid(z) times |dx/dz|, and -inf below mu.
+    """
+
+    N, S, P = zp.shape
+    lo, hi = PHYS_RANGE
+    w = zp
+    if rc:  # natural scale for the range components, and the constant part of their log ratio
+        w = zp.clone()
+        w[..., rc] = lo + (hi - lo) * torch.sigmoid(zp[..., rc])
+        # log 2 of the half-normal and log |dx/dz| of every range component, minus log p1'
+        const = (len(rc) * math.log(2) + (math.log(hi - lo) + _log_logistic(zp[..., rc])).sum(-1)
+                 - lp1).reshape(1, N * S)
+        x_rng = w[..., rc].reshape(N * S, len(rc))
+
+    center = w.mean((0, 1))                              # centring keeps the expanded quadratic below accurate
+    zc = (w - center).reshape(N * S, P)
+    features = torch.cat([zc ** 2, zc], 1)                                                 # (N S, 2P)
+
+    def log_ratio(mu, tau):  # log p_hier(z_mj | psi) - log p1'(z_mj) for each row of psi: (rows, N, S)
+        prec, m = tau ** -2, mu - center
+        # sum_p (z_p - mu_p)^2 / tau_p^2, expanded into one matrix product
+        quad = torch.cat([prec, -2 * prec * m], 1) @ features.T + (prec * m ** 2).sum(1, keepdim=True)
+        if not rc:
+            return (-0.5 * quad - torch.log(tau).sum(1, keepdim=True) - 0.5 * P * _LOG_2PI).view(-1, N, S) - lp1[None]
+        out = -0.5 * quad - torch.log(tau).sum(1, keepdim=True) - 0.5 * P * _LOG_2PI + const
+        below = (x_rng[None] < mu[:, None, rc]).any(-1)            # outside the support x >= mu of the half-normal
+        return out.masked_fill(below, -math.inf).view(-1, N, S)
+
+    return log_ratio, w
+
 def _diagnostics(psi: np.ndarray, group: np.ndarray, cols: list):
     """Rank-normalized split R-hat, bulk ESS and tail ESS (Vehtari et al. 2021) of the
     columns ``cols`` of ``psi`` (chains, draws, K). Chains with the same ``group``
@@ -471,8 +562,18 @@ def _diagnostics(psi: np.ndarray, group: np.ndarray, cols: list):
 
 def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_000, chains=4, thin=10,
                      seed=0, device="cuda", tau_prior=None, cut_chains=4, rhat_max=1.01, ess_min=400,
-                     max_iterations=160_000, sampler="rw", hmc_options=None):
+                     max_iterations=160_000, sampler="rw", hmc_options=None, population="logit-normal"):
     """Population parameters from stage-1 draws, with the individuals integrated out.
+
+    ``population`` selects the population family of each pooled parameter
+    (``POPULATIONS``). With "paper", R and C follow the paper's prior, a half-normal
+    on the natural scale that starts at mu, with mu ~ U(0.5, 2) and tau ~ U(1, 2):
+    the random walk then runs on logit(mu) and logit(tau) of their intervals, the
+    psi draws of R and C are returned on the natural scale, and
+    ``support_mass_above`` gives, per such parameter, the largest population mass
+    above the upper end of PHYS_RANGE over the psi draws (the part of the prior that
+    p1 cannot represent). "paper" needs the random-walk sampler and no ``tau_prior``
+    for R and C.
 
     For each individual m with stage-1 draws z_mj under the stage-1 prior p1'
     (p1, or a ``FocusedPrior``), p(y_m | psi) / p1'(y_m) is estimated by the mean
@@ -541,23 +642,41 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
     free[[P + c for c in given]] = 0
     cols = [k for k in range(2 * P) if free[k] > 0]
 
-    center = zp.mean((0, 1))                             # centring keeps the expanded quadratic below accurate
-    zc = (zp - center).reshape(N * S, P)
-    features = torch.cat([zc ** 2, zc], 1)                                                 # (N S, 2P)
+    # the paper's range prior for some components ("range"), normal on the z scale for the others
+    family = POPULATIONS[population]
+    rc = [c for c, p in enumerate(names) if family[p] == "range"]
+    (m_lo, m_hi), (t_lo, t_hi) = RANGE_HYPER["mu"], RANGE_HYPER["tau"]
+    if rc:
+        if sampler != "rw":
+            raise ValueError("the 'range' population needs sampler='rw': its support depends on mu")
+        if any(names[c] in (tau_prior or {}) for c in rc):
+            raise ValueError("the 'range' population takes no tau_prior: tau ~ U(RANGE_HYPER['tau'])")
+        if PHYS_RANGE[0] > m_lo:
+            raise ValueError(f"PHYS_RANGE {PHYS_RANGE} does not cover the lower end of mu, {m_lo}")
+    is_rng = torch.zeros(P, dtype=torch.bool, device=device)
+    if rc:
+        is_rng[rc] = True
+    lo, hi = PHYS_RANGE
+    log_ratio, w = _log_ratio_fn(zp, lp1, rc)
 
-    def log_ratio(mu, tau):  # log p_hier(z_mj | psi) - log p1'(z_mj) for each row of psi: (rows, N, S)
-        prec, m = tau ** -2, mu - center
-        # sum_p (z_p - mu_p)^2 / tau_p^2, expanded into one matrix product
-        quad = torch.cat([prec, -2 * prec * m], 1) @ features.T + (prec * m ** 2).sum(1, keepdim=True)
-        return (-0.5 * quad - torch.log(tau).sum(1, keepdim=True) - 0.5 * P * _LOG_2PI).view(-1, N, S) - lp1[None]
-
-    def log_post(u):  # u: (chains, 2P) = (mu, log tau)
+    def unpack(u):  # u: (rows, 2P) -> mu, tau; (mu, log tau) for normal components, logits for range ones
         mu, tau = u[:, :P], torch.exp(u[:, P:])
+        if rc:
+            mu = torch.where(is_rng, m_lo + (m_hi - m_lo) * torch.sigmoid(u[:, :P]), mu)
+            tau = torch.where(is_rng, t_lo + (t_hi - t_lo) * torch.sigmoid(u[:, P:]), tau)
+        return mu, tau
+
+    def log_post(u):  # u: (chains, 2P)
+        mu, tau = unpack(u)
         loglik = (torch.logsumexp(log_ratio(mu, tau), -1) - math.log(S)).sum(-1)
         # tau priors on the log scale: half-normal (with the Jacobian), log-normal, or nothing if given
         lp_tau = torch.where(is_half, -0.5 * (tau / a) ** 2 + u[:, P:],
                              torch.where(is_logn, -0.5 * ((u[:, P:] - torch.log(a)) / b) ** 2, torch.zeros_like(tau)))
-        return loglik + (-0.5 * ((mu - m0) / s0) ** 2).sum(-1) + lp_tau.sum(-1)
+        lp_mu = -0.5 * ((mu - m0) / s0) ** 2
+        if rc:  # uniform mu and tau: the Jacobians of their logit coordinates (constants dropped)
+            lp_mu = torch.where(is_rng, _log_logistic(u[:, :P]), lp_mu)
+            lp_tau = torch.where(is_rng, _log_logistic(u[:, P:]), lp_tau)
+        return loglik + lp_mu.sum(-1) + lp_tau.sum(-1)
 
     def proposal_cov(h):  # h: (T, chains, 2P); scaled covariance around each group's mean (Haario et al.)
         means = torch.zeros(M, 2 * P, **dt).index_add_(0, gidx, h.mean(0)) / (n_chains // M)
@@ -643,9 +762,22 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
     # start from the stage-1 draw means with a moderate spread; given taus at their values
     zbar = zp.mean(1)
     u = torch.cat([zbar.mean(0), torch.log(zbar.std(0) + 0.05)])[None].repeat(n_chains, 1)
+    logit = lambda q: math.log(q) - math.log1p(-q)
+    for c in rc:  # range components: mu below nearly every draw (the support is x >= mu), tau near its lower end
+        x05 = torch.quantile(w[..., c], 0.05, dim=1).min().item()
+        mu0 = min(max(x05, m_lo + 0.01), m_hi - 0.01)
+        u[:, c] = logit((mu0 - m_lo) / (m_hi - m_lo))
+        u[:, P + c] = logit((1.1 - t_lo) / (t_hi - t_lo))
     u = u + 0.1 * torch.randn(u.shape, generator=gen, **dt) * free
     for c, v in given.items():
         u[:, P + c] = torch.as_tensor(np.log(np.broadcast_to(v, (M,)))[group], **dt)
+    for _ in range(20 if rc else 0):  # a chain that starts outside the support: move its mu halfway to m_lo
+        bad = ~torch.isfinite(log_post(u))
+        if not bad.any():
+            break
+        mu_now, _ = unpack(u)
+        for c in rc:
+            u[bad, c] = torch.logit(0.5 * (mu_now[bad, c] - m_lo) / (m_hi - m_lo))
     divergences = 0
     if sampler == "rw":
         lp = log_post(u)
@@ -688,7 +820,7 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
     keys = [f"mu_{p}" for p in names] + [f"tau_{p}" for p in names]
     full = lambda x, fill: dict(zip(keys, [float(x[cols.index(k)]) if k in cols else fill for k in range(2 * P)]))
     flat = psi.reshape(-1, 2 * P)
-    mu, tau = torch.as_tensor(flat[:, :P], **dt), torch.exp(torch.as_tensor(flat[:, P:], **dt))
+    mu, tau = unpack(torch.as_tensor(flat, **dt))
     # individuals: resample the stage-1 draws with weights p_hier(z | psi) / p1'(z), one draw per psi draw
     idx = np.empty((flat.shape[0], N), dtype=np.int64)
     ess = np.zeros(N)
@@ -698,9 +830,20 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
         ess += (1 / (w ** 2).sum(-1)).sum(0).cpu().numpy()
         idx[b:b + step] = torch.multinomial(w.reshape(-1, S), 1, generator=gen).reshape(w.shape[0], N).cpu().numpy()
     z = draws[np.arange(N)[None, :], idx]                                                  # (draws, N, 9)
+    if rc:  # psi on each component's own scale: natural for the range components
+        mu_np, tau_np = mu.cpu().numpy(), tau.cpu().numpy()
+        psi_out = {f"mu_{p}": mu_np[:, k] for k, p in enumerate(names)} | {f"tau_{p}": tau_np[:, k]
+                                                                           for k, p in enumerate(names)}
+    else:
+        psi_out = ({f"mu_{p}": flat[:, k] for k, p in enumerate(names)}
+                   | {f"tau_{p}": np.exp(flat[:, P + k]) for k, p in enumerate(names)})
+    from scipy.special import erfc
+    mass_above = {names[c]: float(np.max(erfc((hi - psi_out[f"mu_{names[c]}"])
+                                              / (psi_out[f"tau_{names[c]}"] * math.sqrt(2))))) for c in rc}
     return {
-        "psi": {f"mu_{p}": flat[:, k] for k, p in enumerate(names)}
-               | {f"tau_{p}": np.exp(flat[:, P + k]) for k, p in enumerate(names)},
+        "psi": psi_out,
+        "population": population,
+        "support_mass_above": mass_above,
         "z": z,
         "rhat": full(rhat, 1.0),
         "ess_bulk": full(ess_bulk, np.nan),
@@ -715,9 +858,16 @@ def stage2_collapsed(draws: np.ndarray, prior=None, iterations=20_000, warmup=5_
 
 
 def fit_population(estimator, Y, tP, tI, rounds=3, n_proposals=20_000, n_focused=50_000, n_keep=5_000,
-                   seed=0, fallback=None, tau_prior=None, keep_draws=False, stage2=None, log=print):
+                   seed=0, fallback=None, tau_prior=None, keep_draws=False, stage2=None, log=print,
+                   population="logit-normal", keep_rounds=False):
     """The whole amortized fit of a population: stage 1 under p1, then ``rounds``
     rounds of (collapsed stage 2 -> focused stage 1), and a final stage 2.
+
+    ``population`` is passed to ``stage2_collapsed``; only the components with a
+    normal population are focused (with "paper", rho_d and alpha_d; R and C keep
+    p1). With ``keep_rounds``, the result also holds ``round_posteriors``: per round,
+    the psi draws, the stage-2 draws of the pooled components (z scale, float32) and
+    the effective number of stage-1 draws per individual.
 
     ``Y``: (N, n) data on the device. ``fallback(i)``, if given, returns n_keep
     exact draws of z under p1 (e.g. from NUTS) for an individual whose k-hat stays
@@ -745,24 +895,33 @@ def fit_population(estimator, Y, tP, tI, rounds=3, n_proposals=20_000, n_focused
     stage1_info["zRC"] = draws[:, :, :2].astype(np.float32)  # the no-pooling posteriors of R and C (z scale)
     summary = [dict(round=0, stage1_s=time.time() - start, khat_max=stage1_info["khat"].max())]
     log(f"stage 1 under p1: {summary[0]['stage1_s']:.0f} s, max k-hat {summary[0]['khat_max']:.2f}")
+    focus = np.array([POPULATIONS[population][p] == "normal" for p in names])
+    round_posteriors = []
     for k in range(rounds + 1):
         t = time.time()
         post = stage2_collapsed(draws, prior=prior, seed=seed + k, device=str(Y.device), tau_prior=tau_prior,
-                                **(stage2 or {}))
+                                population=population, **(stage2 or {}))
         summary[-1].update(stage2_s=time.time() - t, rhat_max=max(post["rhat"].values()),
                            ess_min=np.nanmin(list(post["ess_bulk"].values()) + list(post["ess_tail"].values())),
                            stage2_iterations=post["iterations"], converged=post["converged"],
                            ess_individual_median=np.median(post["ess_per_individual"]),
+                           ess_individual_min=np.min(post["ess_per_individual"]),
                            **{k2: np.median(v) for k2, v in post["psi"].items()})
         log(f"round {k}: stage 2 {summary[-1]['stage2_s']:.0f} s, {post['iterations']} iterations"
             + ("" if post["converged"] else " (not converged)")
             + f", max R-hat {summary[-1]['rhat_max']:.3f}, min ESS {summary[-1]['ess_min']:.0f}, "
-            + ", ".join(f"{p} {summary[-1][p]:.3f}" for p in ["tau_R", "tau_C", "tau_rho_d", "tau_alpha_d"]))
-        if k == rounds:
+            + ", ".join(f"{p} {summary[-1][p]:.3f}" for p in ["tau_R", "tau_C", "tau_rho_d", "tau_alpha_d"])
+            + f"; stage-1 draws per individual: median {summary[-1]['ess_individual_median']:.0f}, "
+            + f"min {summary[-1]['ess_individual_min']:.0f}")
+        if keep_rounds:
+            round_posteriors.append(dict(round=k, psi=post["psi"], ess_per_individual=post["ess_per_individual"],
+                                         zp=post["z"][:, :, POOLED_IDX].astype(np.float32)))
+        if k == rounds or not focus.any():
             break
-        center = np.array([post["psi"][f"mu_{p}"].mean() for p in names])
-        scale = 2 * np.array([np.quantile(post["psi"][f"tau_{p}"], 0.975) for p in names])
-        new = FocusedPrior(center, scale)
+        center = np.array([post["psi"][f"mu_{p}"].mean() if f else np.nan for p, f in zip(names, focus)])
+        scale = 2 * np.array([np.quantile(post["psi"][f"tau_{p}"], 0.975) if f else np.nan
+                              for p, f in zip(names, focus)])
+        new = FocusedPrior(center, scale, focused=None if focus.all() else focus)
         old_lp = (log_prior_components(torch.as_tensor(draws)).numpy()[:, :, POOLED_IDX].sum(-1) if prior is None
                   else prior.pooled_log_prob(draws).sum(-1))
         lw = new.pooled_log_prob(draws).sum(-1) - old_lp
@@ -778,6 +937,8 @@ def fit_population(estimator, Y, tP, tI, rounds=3, n_proposals=20_000, n_focused
         log(f"  focused stage 1: {summary[-1]['stage1_s']:.0f} s, max k-hat {summary[-1]['khat_max']:.2f}")
     post["stage1"] = stage1_info
     post["rounds"] = summary
+    if keep_rounds:
+        post["round_posteriors"] = round_posteriors
     if keep_draws:
         post["draws"], post["prior"] = draws, prior
     post["seconds"] = time.time() - start
@@ -855,22 +1016,33 @@ def stage2(draws: np.ndarray, iterations=4000, thin=2, mh_steps=10, seed=0, prio
 
 # --------------------------------------------------------------------------- evaluation helpers
 
-def sample_hierarchical(psi: dict, n: int, tP: torch.Tensor, tI: torch.Tensor, generator: torch.Generator):
+def sample_hierarchical(psi: dict, n: int, tP: torch.Tensor, tI: torch.Tensor, generator: torch.Generator,
+                        population="logit-normal"):
     """A population of n individuals from the hierarchical model.
 
-    The pooled components are drawn on the z scale from N(mu, tau^2), using the
-    ``psi`` keys ``mu_<name>`` and ``tau_<name>``; the others come from p1. Rows
-    whose covariance fails are redrawn. Returns (z_true, y), each with n rows.
+    The pooled components are drawn from their population (``population``, see
+    ``POPULATIONS``), using the ``psi`` keys ``mu_<name>`` and ``tau_<name>``: N(mu,
+    tau^2) on the z scale, or for the paper's range prior mu + tau |nu| on the natural
+    scale, kept only inside PHYS_RANGE. The others come from p1. Rows whose
+    covariance fails are redrawn. Returns (z_true, y), each with n rows.
     """
 
+    family = POPULATIONS[population]
+    lo, hi = PHYS_RANGE
     zs, ys, kept = [], [], 0
     while kept < n:
         m = 2 * (n - kept) + 10
         z = sample_prior(m, generator, device=tP.device)
+        inside = torch.ones(m, dtype=torch.bool, device=tP.device)
         for c, name in zip(POOLED_IDX, POOLED):
-            z[:, c] = psi[f"mu_{name}"] + psi[f"tau_{name}"] * torch.randn(m, generator=generator, device=tP.device,
-                                                                           dtype=z.dtype)
-        z, y = simulate(z, tP, tI, generator)
+            e = torch.randn(m, generator=generator, device=tP.device, dtype=z.dtype)
+            if family[name] == "range":
+                x = psi[f"mu_{name}"] + psi[f"tau_{name}"] * e.abs()
+                inside &= (x > lo) & (x < hi)
+                z[:, c] = torch.logit((x.clamp(lo + 1e-12, hi - 1e-12) - lo) / (hi - lo))
+            else:
+                z[:, c] = psi[f"mu_{name}"] + psi[f"tau_{name}"] * e
+        z, y = simulate(z[inside], tP, tI, generator)
         zs.append(z)
         ys.append(y)
         kept += z.shape[0]
@@ -947,15 +1119,51 @@ def anchor_correct(zRC: np.ndarray, mu: np.ndarray, z_phys_anchors: np.ndarray, 
     return zRC - bias[:, None, :]
 
 
+def nuts_reference(model_name: str, data: dict, path, params=("R", "C", "rho_d", "alpha_d"), chains=4, warmup=1000,
+                   sampling=1000, seed=7, adapt_delta=0.95, max_treedepth=12) -> dict:
+    """NUTS on a model in stan/ (e.g. the hierarchical reference of stage 2).
+
+    Returns, and saves to ``path`` (npz), the draws of ``params`` (draws x
+    individuals) and of the population parameters ``mu_<name>``, ``tau_<name>``, the
+    wall time, the number of divergent transitions, and the largest rank-normalized
+    R-hat and smallest bulk and tail ESS over all of these, as in ``stage2_collapsed``.
+    """
+
+    model = stan_model(model_name)
+    start = time.time()
+    fit = model.sample(data=data, chains=chains, parallel_chains=chains, iter_warmup=warmup, iter_sampling=sampling,
+                       seed=seed, inits=0.5, adapt_delta=adapt_delta, max_treedepth=max_treedepth,
+                       show_progress=False)
+    wall = time.time() - start
+    psi_names = [f"{a}_{p}" for p in POOLED for a in ("mu", "tau")]
+    out = {name: fit.stan_variable(name).astype(np.float32) for name in list(params) + psi_names}
+    raw = fit.draws(concat_chains=False)                                                   # (draws, chains, columns)
+    wanted = set(params) | set(psi_names)
+    picked = [k for k, c in enumerate(fit.column_names) if c.split("[")[0] in wanted]
+    rhat, bulk, tail = _diagnostics(np.transpose(raw[:, :, picked], (1, 0, 2)).astype(float),
+                                    np.zeros(chains, dtype=int), list(range(len(picked))))
+    out |= dict(wall=wall, divergences=int(fit.divergences.sum()), max_rhat=float(rhat.max()),
+                min_ess=float(bulk.min()), min_ess_tail=float(tail.min()), chains=chains, warmup=warmup,
+                sampling=sampling, seed=seed, adapt_delta=adapt_delta)
+    np.savez(path, **out)
+    return out
+
+
 def save_estimator(estimator, path):
     torch.save({"state": estimator.state_dict(), "config": estimator.config}, path)
 
 
 def load_estimator(path, device):
+    """Load a saved flow and set PHYS_RANGE to the range it was trained on (LEGACY_RANGE for flows saved before
+    the range was recorded), so that processes that only load the flow use the right range."""
+
     saved = torch.load(path, map_location=device)
+    config = dict(saved["config"])
+    config.setdefault("phys_range", LEGACY_RANGE)
     n_features = saved["state"]["f_shift"].numel()
-    est = Estimator(torch.zeros(n_features), torch.ones(n_features), torch.zeros(9), torch.ones(9), **saved["config"])
+    est = Estimator(torch.zeros(n_features), torch.ones(n_features), torch.zeros(9), torch.ones(9), **config)
     est.load_state_dict(saved["state"])
+    set_phys_range(*config["phys_range"])
     return est.to(device).eval()
 
 
@@ -982,7 +1190,8 @@ def population_job(spec: dict) -> dict:
         Y = torch.as_tensor(spec["Y"], device=device, dtype=torch.float64)
     else:
         g = torch.Generator(device=device).manual_seed(spec["sim_seed"])
-        z, Y = sample_hierarchical(spec["psi"], spec["n"], tP, tI, g)
+        z, Y = sample_hierarchical(spec["psi"], spec["n"], tP, tI, g,
+                                   population=spec.get("fit", {}).get("population", "logit-normal"))
         z_true = z.cpu().numpy()
     variants = spec.get("stage2_variants", {})
     post = fit_population(est, Y, tP, tI, log=lambda s: None, keep_draws="save_draws" in spec or bool(variants),
@@ -992,6 +1201,7 @@ def population_job(spec: dict) -> dict:
         np.savez(spec["save_draws"], draws=post["draws"].astype(np.float32),
                  center=np.array([]) if prior is None else prior.center,
                  scale=np.array([]) if prior is None else prior.scale,
+                 focused=np.array([]) if prior is None else prior.focused,
                  z_true=np.array([]) if z_true is None else z_true)
     return {
         "label": spec.get("label"),
@@ -1015,7 +1225,8 @@ def population_job(spec: dict) -> dict:
 def _stage2_variant(post, kw, device, keep):
     """Stage 2 again on the final stage-1 draws of ``post``, with ``keep`` of its draws (numpy only)."""
     start = time.time()
-    r = stage2_collapsed(post["draws"], prior=post["prior"], device=device, **kw)
+    r = stage2_collapsed(post["draws"], prior=post["prior"], device=device,
+                         **(dict(population=post.get("population", "logit-normal")) | kw))
     n = r["z"].shape[0]
     idx = np.random.default_rng(0).choice(n, size=min(keep, n), replace=False)
     return {"psi": {k: v[idx] for k, v in r["psi"].items()}, "zRC": r["z"][idx, :, :2].astype(np.float32),

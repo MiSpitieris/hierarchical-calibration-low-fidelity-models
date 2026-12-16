@@ -1,4 +1,4 @@
-"""R-compatible helpers so the Python notebooks reproduce the R notebooks' data.
+"""R-compatible helpers, so that the notebooks simulate the same data as the paper's original R code.
 
 ``RRandom`` reproduces R's default random number generator (Mersenne-Twister,
 ``normal.kind = "Inversion"``, ``sample.kind = "Rejection"``, R >= 3.6), so

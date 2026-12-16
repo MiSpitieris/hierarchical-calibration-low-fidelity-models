@@ -1,4 +1,4 @@
-"""Matplotlib versions of the ggplot figures in the R notebooks."""
+"""Matplotlib versions of the ggplot figures of the paper's original R code, used for the notebooks' other figures."""
 
 from __future__ import annotations
 

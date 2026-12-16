@@ -1,4 +1,4 @@
-// Optimized version of STAN/toy/toy_delta_pred.stan: same data, parameters, priors and
+// Optimized version of the original model STAN/toy/toy_delta_pred.stan: same data, parameters, priors and
 // outputs; see STAN_optimized/README.md for what changed.
 functions {
   // Distinct values of t (in order of first appearance) and the position of

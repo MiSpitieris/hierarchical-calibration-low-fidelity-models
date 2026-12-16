@@ -1,179 +1,141 @@
-# Physics-Informed Multi-Task Gaussian Process Priors for Low-Fidelity Models
+# Hierarchical calibration of low-fidelity models
 
-Bayesian calibration and correction of **low-fidelity computer models** with
-**physics-informed Gaussian process (PI-GP) priors**, extended to the
-**multi-task / hierarchical** setting where information is shared across many
-units, and to **amortized inference** for fast per-unit posteriors.
+Code and data to reproduce the results of the paper
 
-This repository builds on the framework introduced in
-[*Bayesian Calibration of Imperfect Computer Models using Physics-Informed
-Priors*](https://www.jmlr.org/papers/volume24/22-0676/22-0676.pdf) (JMLR, 2023),
-extending it from a single unit to populations of units and adding a
-simulation-based amortized-inference path.
+> M. Spitieris and I. Steinsland, *Hierarchical Bayesian Calibration of Low-Fidelity Models with Physics-Informed
+> Gaussian Process Priors*, submitted to the SIAM/ASA Journal on Uncertainty Quantification.
 
-## Idea
+The paper calibrates a low-fidelity physical model for a population of related individuals. Each individual has its
+own physical parameters and its own Gaussian process discrepancy, and the individuals share information through
+population priors. The physical model is either evaluated directly (the toy example) or encoded in a physics-informed
+Gaussian process prior (the Windkessel models of the cardiovascular system). For large populations, an amortized
+two-stage scheme replaces joint Hamiltonian Monte Carlo.
 
-A cheap, misspecified **low-fidelity model** (2-element Windkessel, WK2) is
-calibrated against **high-fidelity "reality"** (3-element Windkessel, WK3). A
-physics-informed GP prior encodes the low-fidelity physics directly in the
-covariance, while a discrepancy term `δ(t)` absorbs the fidelity gap. Sharing
-physical parameters and discrepancy structure across units (multi-task /
-hierarchical modeling) narrows their posterior intervals several-fold. Whether
-the narrowed intervals still contain the physical values depends on the
-population prior: the discrepancy makes each unit's interval wide, a population
-model that learns the between-unit spread from such intervals collapses it, so
-the prior needs a floor on that spread, and the pooled centre is the
-low-fidelity model's best fit rather than the physical value (see
-`python/experiments/` and `python/wk2_pymc_claude/AMORTIZATION_SCALING.md`, §9).
-
-Physics-informed kernel blocks (Windkessel):
+## Contents
 
 ```
-K_PP(t,t') = α² exp(-(t-t')²/ρ²)                                  # pressure–pressure
-K_PQ(t,t') = α²[1/R + 2C(t-t')/ρ²] exp(-(t-t')²/ρ²)              # pressure–flow
-K_QQ(t,t') = α²[1/R² + C²(2/ρ² - 4(t-t')²/ρ⁴)] exp(-(t-t')²/ρ²)  # flow–flow
+Data/                              input data and saved posterior draws (see Data below)
+STAN_optimized/                    the Stan models of Sections 5 and 6 (see STAN_optimized/README.md)
+python/
+  paper_notebooks/                 helper modules: running Stan, R-compatible random numbers, the Windkessel
+                                   simulators, scores, figures and the diagnostics table
+  paper_notebooks_optimized/       the notebooks of Sections 5 and 6 and Appendices SM3-SM6
+    results/                       saved draws, scores and diagnostics written by the notebooks
+    figures/                       the figures, as pdf and png
+  experiments/                     the amortized two-stage scheme (Section 7, Appendices SM7 and SM8)
+    wk_amortized.py                the scheme: flow, importance sampling, stage 2, focusing
+    atau_sensitivity.py            the sensitivity analysis of Appendix SM8
+    stan/                          the Stan models of the NUTS references
+    results/                       the trained flow, NUTS references and stored fits
+  figures/make_model_overview.py   Figure 1
+requirements.txt
 ```
 
-All Stan and Python kernels (and the discrepancy kernel `α_d² exp(-(t-t')²/ρ_d²)`)
-use this `exp(-(t-t')²/ρ²)` form. The notebooks' text writes the squared
-exponential as `exp(-(t-t')²/2ρ²)`, so a `ρ` in the code equals √2 times the `ρ`
-of that notation.
+## Installation
 
-## Repository layout
-
-```
-STAN/                     Stan models (toy, WK2, WK2_periodic)
-  WK2/                     no-δ, individual-δ, common-δ, shared-δ (+ prediction variants)
-STAN_optimized/           faster versions of STAN/ with the same log densities (1.7–4.6× per gradient; its README lists the one behavioural fix)
-*.Rmd                      R Markdown notebooks reproducing the study + appendices
-WK_numerical_simulators/  WK3 numerical simulator used to generate data
-Data/                     inflow data, posterior samples, RMSE/reduction results (.rds)
-Figs/                     exported figures
-python/                   Python / PyMC port and amortized-inference extension
-  paper_notebooks/        the *.Rmd notebooks in Python (same Stan models, run with CmdStanPy)
-  paper_notebooks_optimized/  the same notebooks running STAN_optimized/
-  experiments/            beyond the paper: HMC scaling test, amortized two-stage inference (GPU)
-  wk2_pymc/               faithful PyMC port of the independent WK2 Stan models
-  wk2_pymc_claude/        efficiency-tuned twin (batched-Cholesky hierarchical likelihood)
-    amortized/            simulation-based amortized inference (NPE / FMPE via sbi)
-  notebooks/              interactive PyMC notebooks (nodelta / delta / hierarchical)
-  validate_*.py           numerical-equivalence and correctness checks
-```
-
-## Model variants
-
-| Variant           | Discrepancy `δ(t)` | Sharing across units |
-|-------------------|--------------------|----------------------|
-| no-δ              | none               | none (individual)    |
-| individual-δ      | per-unit GP        | none (individual)    |
-| common-δ          | shared parameters  | hierarchical         |
-| shared-δ          | per-unit GP        | hierarchical         |
-
-## Inference paths
-
-1. **MCMC (NUTS)** — Stan (R) and PyMC (Python), for all variants including the
-   hierarchical/multi-task models. This is the reference posterior.
-2. **Amortized two-stage (GPU)** — a conditional normalizing flow trained on
-   simulations proposes each unit's parameters; importance sampling with the
-   exact PI-GP likelihood corrects them (stage 1, exact up to Monte Carlo error,
-   with Pareto k̂ as the check); the population parameters are then sampled from
-   a marginal likelihood estimated from those draws (stage 2, consistent as the
-   number of stage-1 draws grows). See `python/experiments/` and
-   `python/wk2_pymc_claude/AMORTIZATION_SCALING.md`.
-
-### Status of the amortized extension
-
-- **Current:** `python/experiments/wk_amortized.py` and its notebooks: the
-  two-stage method above for the hierarchical WK2 model with discrepancy,
-  checked against NUTS, with the coverage study and the anchor-based remedies.
-  Its open problem is the stage-2 sampler when the population spread is small.
-  A flow-matching estimator (`wk_flow_matching.py`) was tried and is not better
-  for this model.
-- **Earlier, kept for reference:** the single-unit NPE/FMPE path in
-  `python/wk2_pymc_claude/amortized/` (needs `torch` and `sbi`, which the
-  repository's `.venv` does not install) and the design notes `AMORTIZATION.md`,
-  `AMORTIZATION_POPULATION.md` and `CONJUGACY.md`.
-
-## Setup
-
-### R / Stan
-
-```r
-install.packages(c("rstan", "ggplot2", "latex2exp", "ggpubr"))
-rstan::rstan_options(auto_write = TRUE)
-options(mc.cores = parallel::detectCores() - 1)
-```
-
-Reproduce the study:
-
-```r
-rmarkdown::render("WK_simulation_study.Rmd")          # main simulation study
-rmarkdown::render("WK_simulation_study_appendix.Rmd") # appendix
-rmarkdown::render("WK_real_data_predictions.Rmd")     # real-data predictions
-```
-
-### Python / CmdStan (no R needed)
-
-[`python/paper_notebooks/`](python/paper_notebooks/README.md) reproduces every
-R Markdown notebook in Python, running the same Stan models through CmdStanPy:
+The code was run with Python 3.12, CmdStan 2.32.2 and, for the amortized scheme, PyTorch 2.14 on an NVIDIA RTX 3090.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r python/requirements-paper.txt
-.venv/bin/python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.32.2')"
-.venv/bin/jupyter lab python/paper_notebooks
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -c "import cmdstanpy; cmdstanpy.install_cmdstan(version='2.32.2')"
 ```
 
-### Python / PyMC
+`python/paper_notebooks/stan_runner.py` looks for CmdStan 2.32 in `~/.cmdstan` or in the folder given by the
+environment variable `CMDSTAN`. Stan models are compiled on first use into `.stan_build/` folders, which git ignores.
+
+Sections 5 and 6 and Appendices SM3–SM6 run on CPUs only. Section 7 and Appendix SM8 need a CUDA GPU for the
+normalizing flow and the two stages; the notebooks use every GPU they find, and one is enough.
+
+The figures use the paper's typeface, Latin Modern, when a TeX installation with its OpenType files is found
+(TinyTeX), and DejaVu otherwise.
+
+## Reproducing the paper
+
+Start Jupyter in the repository root or in the notebook's folder; the notebooks find the repository from either. The
+run times are those of a 48-core Intel Xeon E5-2680 v3 and, where a GPU is used, NVIDIA RTX 3090s.
+
+### Sections 5 and 6, Appendices SM3–SM6 (`python/paper_notebooks_optimized/`)
+
+| Paper | Notebook | Run time |
+|---|---|---:|
+| Figures 2 and 3, Table 3 (toy example) | `toy_paper_code.ipynb` | 1 min |
+| Figures SM1 and SM2, scores for Table 2 | `toy_appendix.ipynb` | 5 min |
+| Table 3 (WK simulation); writes `results/post_wk2_sim.pkl` | `WK_simulation_study.ipynb` | 7 min |
+| Figures 4 and 5, Figures SM3–SM6, scores for Table 2 and Table SM4 | `WK_simulation_study_appendix.ipynb` | 1 min |
+| Section 6 and Table 3 (real data) | `WK_real_data.ipynb` | 7 min |
+| Figures SM7–SM9, scores for Table 2 and Table SM4 | `WK_real_data_predictions.ipynb` | < 1 min |
+| Figure SM10 (100 individuals) | `large_scale_exp.ipynb` | 9 min |
+| Table 2 and Table SM4 (prediction scores) | `prediction_scores.ipynb` | seconds |
+| Table SM5 (MCMC diagnostics) | `python python/paper_notebooks/diagnostics_table.py` | seconds |
+
+Run `WK_simulation_study.ipynb` before its appendix notebook, and the three notebooks that save scores before
+`prediction_scores.ipynb`. Every notebook records the diagnostics of its fits in `results/diagnostics_<notebook>.csv`,
+which `diagnostics_table.py` collects. The Stan fits use the seeds of the paper, so reruns reproduce the published
+numbers up to Monte Carlo error.
+
+The figures of the real data (Figures SM7–SM9) and the real-data row of Table 3 come from the paper's saved posterior
+draws, `Data/post_wk2_trial.rds`. `WK_real_data.ipynb` refits the same models and compares its reductions with them.
+
+### Section 7 and Appendix SM7 (`python/experiments/`)
+
+| Paper | Notebook | Run time |
+|---|---|---:|
+| Table 4, times of Figure 6a, Appendix SM7.4 (the reference run and NUTS at M = 15 and 50) | `WK_amortized_paper_prior.ipynb` | 2 h 40 min (1 GPU) |
+| Appendix SM7.5, Table SM10 (two further runs, Monte Carlo error) | `WK_amortized_replicates.ipynb` | 20 min (4 GPUs) |
+| Figure 7, Table SM11 (M = 500) | `WK_amortized_population_size.ipynb` | 20 min (3 GPUs) |
+| Figure 6 | `WK_amortized_figure.ipynb` | seconds |
+| Appendix SM7.6, Table SM12 (HMC at up to 50 individuals) | `WK_hierarchical_scaling.ipynb` | 1 h 25 min |
+
+The stored results in `python/experiments/results/` let the notebooks skip the expensive parts:
+
+- `WK_amortized_paper_prior.ipynb` trains the flow and runs NUTS when `REUSE = False`, as in the run of the paper,
+  and loads `flow_wk2_delta_range6.pt` and `nuts_paper_prior_{15,50}.npz` when `REUSE = True`.
+- `WK_amortized_replicates.ipynb` and `WK_amortized_population_size.ipynb` load their stored fits
+  (`amortized_replicates.pkl`, `amortized_population_size.pkl`) when `REUSE = True`, their setting here.
+
+The flow's proposals use the GPU's random state, so reruns of the amortized fits agree with the stored ones up to
+Monte Carlo error.
+
+### Appendix SM8: sensitivity to the lower bound of the population spread
 
 ```bash
-python3 -m pip install -r python/requirements.txt            # PyMC models
-python3 -m pip install -r python/requirements-notebooks.txt  # + Jupyter notebooks
-python3 -m pip install torch sbi                             # amortized inference
+python python/experiments/atau_sensitivity.py --part case     # the case studies with NUTS, 10 min on CPUs
+python python/experiments/atau_sensitivity.py --part stage1   # the reference run for M = 15, 50, 500, 20 min on GPUs
+python python/experiments/atau_sensitivity.py --part stage2   # stage 2 for every bound, about 1 GPU-hour
+python python/experiments/atau_sensitivity.py --part tables   # Tables SM13-SM15, in results/atau_tables.md
 ```
 
-Validate the Python port and run notebooks:
+The results of the first three parts are stored (`results/atau_*.pkl`), so `--part tables` runs on its own. The
+stage-1 draws of the second part (about 100 MB) are not stored; `--part stage1` writes them again.
+
+### Figure 1
 
 ```bash
-python3 python/validate_wk2_independent.py
-python3 python/validate_wk2_claude.py
-jupyter lab python/notebooks
+python python/figures/make_model_overview.py   # writes python/figures/model_overview.tex
+cd python/figures && pdflatex model_overview.tex
 ```
 
-## MCMC diagnostics
+## Data
 
-Convergence targets: **R-hat < 1.1**, **ESS > 400**, and zero divergent
-transitions. The posteriors saved in `Data/` were produced with 3 chains of
-1,000 iterations (2,000 in the two toy notebooks) and Stan's default sampler
-settings. `WK_simulation_study.Rmd` now carries the longer settings below and
-has not been re-run with them (`CHANGES.md`); its Python version has. It runs
-3 chains (`seed = 123`) with:
+| File | Content |
+|---|---|
+| `data_trial.rds`, `test_data.rds` | the real data of Section 6: finger pressure and aortic flow of eight participants over two cardiac cycles, and the held-out third cycle |
+| `Inflow_time.rds` | the measured inflow and its time grid, used to simulate the Windkessel data |
+| `post_wk2_trial.rds` | the paper's posterior draws of the four models for the real data |
+| `post_wk2.rds` | the posterior draws of the first version of the paper for the WK simulation, with its data |
+| `reduction_*.rds`, `rmse_*.rds` | the numbers of the first version of the paper, which the notebooks print for comparison |
 
-- Individual models (no-δ, individual-δ): `iter = 2000`, `warmup = 1000`,
-  `adapt_delta = 0.90`, `max_treedepth = 12`
-- Hierarchical models (common-δ, shared-δ): `iter = 1000`, `warmup = 500`,
-  `adapt_delta = 0.95`, `max_treedepth = 12`
+The real data come from a pilot randomized controlled trial approved by REK Midt, the Regional Committee for Medical
+and Health Research Ethics of Central Norway, and registered on ClinicalTrials.gov (NCT04151537). They are
+anonymized.
 
-The model fits in the other notebooks use Stan's default sampler settings with
-3 chains (`iter = 1000`, or `iter = 2000` in the two toy-example notebooks).
+## History
 
-## Citation
-
-If you use this code, please cite the JMLR paper it builds on:
-
-```bibtex
-@article{spitieris2023bayesian,
-  title   = {Bayesian Calibration of Imperfect Computer Models using Physics-Informed Priors},
-  author  = {Spitieris, Michail and Steinsland, Ingelin},
-  journal = {Journal of Machine Learning Research},
-  volume  = {24},
-  number  = {108},
-  pages   = {1--39},
-  year    = {2023},
-  url     = {https://www.jmlr.org/papers/volume24/22-0676/22-0676.pdf}
-}
-```
+The code started as R notebooks with rstan. Those notebooks, the original Stan models (`STAN/`) and earlier
+experiments are in the history of this repository, before the commit that reduced it to the code of the paper.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see `LICENSE`.

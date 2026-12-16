@@ -1,4 +1,4 @@
-// Optimized version of STAN/WK2_periodic/WK2_delta_per.stan: same data, parameters, priors and
+// Optimized version of the original model STAN/WK2_periodic/WK2_delta_per.stan: same data, parameters, priors and
 // outputs; see STAN_optimized/README.md for what changed.
 functions {
   // Distinct values of t (in order of first appearance) and the position of

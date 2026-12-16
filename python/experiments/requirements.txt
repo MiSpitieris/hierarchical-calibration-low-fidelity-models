@@ -1,4 +1,0 @@
--r ../requirements-paper.txt
-torch
-zuko
-arviz

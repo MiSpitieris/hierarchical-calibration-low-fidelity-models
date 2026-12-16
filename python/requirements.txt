@@ -1,4 +1,0 @@
-numpy
-scipy<1.13
-pymc
-arviz
