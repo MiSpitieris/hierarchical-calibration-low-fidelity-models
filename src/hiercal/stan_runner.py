@@ -27,10 +27,7 @@ _models: dict[str, cmdstanpy.CmdStanModel] = {}
 
 
 def _hide_rejections(record: logging.LogRecord) -> bool:
-    # Rejected proposals (e.g. a covariance that is not positive definite during
-    # warmup) are routine for these GP models; the R notebooks hide them too.
-    # Per-fit divergence warnings are dropped as well: the notebooks report
-    # divergences for every model instead (``diagnostics`` or a count per loop).
+    # Rejected proposals during warm-up are routine for GP models, and the notebooks report divergences per model.
     message = record.getMessage()
     return "Non-fatal error during sampling" not in message and "may have failed to converge" not in message
 
@@ -120,9 +117,7 @@ def collect_diagnostics(path: str | Path, label: str) -> Path:
     return _diag_path
 
 
-# Predicted observations are not parameters. The prediction programs of the toy example are
-# fitted with NUTS (Appendix C), and three of the four declare y_pred in the parameters block,
-# so the generated-quantities rule below does not catch it.
+# Predicted observations are left out of the diagnostics; three toy prediction programs declare y_pred as a parameter.
 _PREDICTIONS = {"y_pred", "y_P", "y_I"}
 
 _DECLARATION = re.compile(
@@ -166,9 +161,7 @@ def _record_diagnostics(fit: cmdstanpy.CmdStanMCMC, stan_file: str, settings: di
     model = Path(stan_file).stem
     index = _diag_count.get(model, 0)
     _diag_count[model] = index + 1
-    # az.summary rounds to two significant figures, so the diagnostics are taken from the
-    # functions themselves: rank-normalized split R-hat and bulk and tail ESS, over every
-    # parameter and every element of the vector parameters.
+    # rank-normalized split R-hat and bulk and tail ESS over every element (az.summary would round them)
     draws = az.from_cmdstanpy(fit)
     generated = _generated_quantities(stan_file) | _PREDICTIONS
     rhat = {name: np.asarray(values) for name, values in az.rhat(draws)["/posterior"].to_dataset().items()

@@ -1,8 +1,5 @@
-// Optimized version of the original model STAN/WK2_periodic/WK2_per_nodelta_pred.stan: same data, parameters, priors and
-// outputs plus the posterior draws of mu_wk2; see stan/README.md for what changed.
-// The prediction equations (paper App. A.2, eqs. 15-16) condition on y - mu, where mu is the
-// PI-GP prior mean [mu_wk2; mu_wk2 / R] of the fitted model, and add the mean back at the
-// test points. The original program left mu out on both sides.
+// Faster version of STAN/WK2_periodic/WK2_per_nodelta_pred.stan of the original code (stan/README.md). The predictions condition on
+// y - mu, with mu = [mu_wk2; mu_wk2 / R] the prior mean (Appendix SM1.2), so the draws of mu_wk2 are data.
 functions {
   // Distinct values of t (in order of first appearance) and the position of
   // each t[i] among them. Repeated time points, such as two cardiac cycles on

@@ -1,5 +1,4 @@
-// Optimized version of the original model STAN/WK2_periodic/WK2_per_nodelta.stan: same data, parameters, priors and
-// outputs; see stan/README.md for what changed.
+// Faster version of STAN/WK2_periodic/WK2_per_nodelta.stan of the original code, with the same model (stan/README.md).
 functions {
   // Distinct values of t (in order of first appearance) and the position of
   // each t[i] among them. Repeated time points, such as two cardiac cycles on

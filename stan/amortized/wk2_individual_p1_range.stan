@@ -1,5 +1,5 @@
 // One individual under the broad prior p1 of src/hiercal/amortized.py, with the range of R and C as data (PHYS_RANGE,
-// see set_phys_range): the target of stage 1. wk2_individual_p1.stan is the same model with the range (0.5, 3).
+// see set_phys_range): the target of stage 1.
 functions {
 #include wk2_pigp.stanfunctions
 }

@@ -5,11 +5,6 @@ and legends and 9 pt labels, in Latin Modern Roman (the paper's typeface) and wi
 font comes from TinyTeX's OpenType files, converted once to TrueType in matplotlib's cache folder so that the PDFs
 embed it validly (DejaVu if TinyTeX is missing). ``save`` writes each figure to
 ``figures/`` as pdf and png. ``plots.py`` draws the notebooks' other figures.
-
-The four models keep their order and the hue families of the old figures. The model without discrepancy, the naive
-baseline, is a neutral grey drawn dashed; the three models with discrepancy are orange, blue and aqua-green, which
-stay distinguishable under colour-vision deficiency. Aqua-green has less than 3:1 contrast with white, so every figure
-keeps a legend.
 """
 
 from __future__ import annotations
@@ -81,7 +76,7 @@ def _truetype(otf, folder):
     post.formatType, post.extraNames, post.mapping, post.glyphOrder = 2.0, [], {}, order
     font.sfntVersion = "\000\001\000\000"
     Path(folder).mkdir(parents=True, exist_ok=True)
-    tmp = ttf.with_suffix(f".{os.getpid()}.tmp")  # then renamed, so that notebooks run in parallel never read half a file
+    tmp = ttf.with_suffix(f".{os.getpid()}.tmp")
     font.save(str(tmp))
     os.replace(tmp, ttf)
     return ttf
@@ -90,7 +85,7 @@ def _truetype(otf, folder):
 def use():
     """Apply the paper's style to every later figure of the session."""
 
-    logging.getLogger("fontTools").setLevel(logging.ERROR)  # it warns about the fonts' old timestamps when subsetting
+    logging.getLogger("fontTools").setLevel(logging.ERROR)
     fonts = [_LATIN_MODERN / f"lmroman10-{w}.otf" for w in ("regular", "bold", "italic", "bolditalic")]
     if all(f.exists() for f in fonts):
         for f in fonts:

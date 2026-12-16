@@ -9,10 +9,8 @@ predictive distribution, and ``pi_coverage`` the coverage of its prediction
 intervals; the ``_noisy`` versions score a new noisy observation of a known
 curve, with the expectation over the noise computed exactly.
 
-Parameters of the misspecified low-fidelity model are judged by the coverage
-and width of their posterior intervals (``calibration``) instead: their
-posteriors are not expected to be centred on the physical values, only to
-contain them.
+Parameters are judged by the coverage and width of their posterior intervals
+(``calibration``).
 """
 
 from __future__ import annotations

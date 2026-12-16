@@ -1,6 +1,4 @@
-// Optimized version of the original model STAN/toy/toy_nodelta_pred.stan: same data, parameters, priors and
-// outputs; see stan/README.md for what changed.
-// (no Gaussian process: nothing to optimize)
+// Faster version of STAN/toy/toy_nodelta_pred.stan of the original code, with the same model (stan/README.md).
 data {
   int<lower=0> N;
   vector[N] x;

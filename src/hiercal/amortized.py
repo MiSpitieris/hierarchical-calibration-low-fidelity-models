@@ -1,39 +1,18 @@
-"""Amortized two-stage inference for hierarchical WK2 PI-GP models.
+"""Amortized two-stage inference for hierarchical WK2 PI-GP models (Sections 4 and 7 of the paper).
 
-The parts of the scheme (Sections 4 and 7 of the paper):
+Stage 1 (``stage1``): a conditional normalizing flow, trained once on simulations (``train``), proposes each
+individual's posterior under a broad prior p1, and importance sampling with the exact PI-GP likelihood corrects it,
+with Pareto k-hat as the check and NUTS as the fallback. Stage 2 (``stage2_collapsed``) samples the population
+parameters from their marginal posterior, estimated from the stage-1 draws, and then reweights each individual's draws.
+``fit_population`` alternates the two stages and focuses the stage-1 prior on the population. With
+``population="paper"`` R and C follow the paper's population prior; its upper tail needs a wider range of R and C
+under p1 (``set_phys_range``), and every flow records the range it was trained on.
 
-1. a conditional normalizing flow q(z | y) for one individual's posterior under a
-   broad prior p1, trained on simulations from the model (GPU);
-2. importance sampling with the exact PI-GP likelihood, which turns the flow's
-   draws into exact draws from p1(z | y), with Pareto k-hat as the check and
-   adaptive importance sampling (or NUTS) when the flow's proposal is poor;
-3. stage 2 for the hierarchical model from the stage-1 draws, without evaluating
-   the likelihood: ``stage2_collapsed`` samples the population parameters from
-   their marginal posterior, estimated from the stage-1 draws, and then each
-   individual (``stage2`` is the Gibbs version of Lunn et al. 2013, which mixes
-   poorly when the population spread is small). Its chains run until R-hat and
-   ESS pass. Stage 2 is consistent as the number of stage-1 draws grows, not
-   exact: ``ess_per_individual`` is its diagnostic;
-4. ``fit_population``: iterated focusing of the stage-1 prior on the population,
-   so that enough stage-1 draws fall where a tight population puts its mass;
-5. anchors: ``anchor_population`` learns the population spread from a few
-   individuals with measured physical values, which stage 2 then takes as given
-   (a cut), and ``anchor_correct`` removes the bias of the population centre;
-6. ``population="paper"`` (``stage2_collapsed``, ``fit_population``,
-   ``sample_hierarchical``): R and C follow the paper's population prior, a
-   half-normal that starts at mu with mu ~ U(0.5, 2) and tau ~ U(1, 2), instead of a
-   normal on the logit scale (``POPULATIONS``). Its upper tail needs a wider p1 range
-   of R and C than the paper's individual models use (``set_phys_range``); every
-   flow records the range it was trained on, ``load_estimator`` restores it and
-   ``stage1`` refuses a flow trained on another range. The Gibbs ``stage2`` and the
-   anchor functions support the normal population only.
+The functions ``stage2`` (two-stage Gibbs), ``anchor_population`` and ``anchor_correct`` are not used in the paper.
 
-The per-individual model is the paper's WK2 PI-GP with a pressure discrepancy
-(``stan/wk2/WK2_delta.stan``): squared-exponential kernels exp(-d^2 / rho^2),
-mean mu_wk2 for pressure and mu_wk2 / R for flow. The prior p1 is the paper's
-individual prior except for mu_wk2 ~ N(110, 30^2), which replaces the
-data-dependent N(mean(y_P), 20^2). Parameters are handled on an unconstrained
-scale z (columns in the order of ``PARAMS``).
+The individual model is the paper's WK2 PI-GP with a pressure discrepancy (``stan/wk2/WK2_delta.stan``). p1 is the
+paper's individual prior except for mu_wk2 ~ N(110, 30^2), which replaces the data-dependent N(mean(y_P), 20^2).
+Parameters are handled on an unconstrained scale z, with columns in the order of ``PARAMS``.
 """
 
 from __future__ import annotations
@@ -329,7 +308,6 @@ def train(estimator, draw, validation, epochs=30, per_epoch=1_000_000, batch=409
         z_tr, y_tr = draw(per_epoch)
         z_tr, y_tr = z_tr.float(), y_tr.float()
         estimator.train()
-        # simulate() drops rows whose covariance fails, so an epoch can hold fewer pairs than requested
         for i in range(min(steps_per_epoch, z_tr.shape[0] // batch)):
             idx = slice(i * batch, (i + 1) * batch)
             loss = -estimator.log_prob(z_tr[idx], y_tr[idx]).mean()

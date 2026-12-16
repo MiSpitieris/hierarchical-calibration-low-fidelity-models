@@ -1,4 +1,4 @@
-"""Python port of WK_numerical_simulators/WK2and3_sim_fn.R.
+"""The WK2 and WK3 simulators of the paper's original R code (WK2and3_sim_fn.R), ported to Python.
 
 Both simulators turn an inflow waveform Q(t) into pressure P(t) through the
 Windkessel impedance in the frequency domain, exactly as the R functions do.
