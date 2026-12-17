@@ -3,7 +3,7 @@
 Code and data to reproduce the results of the paper
 
 > M. Spitieris and I. Steinsland, *Hierarchical Bayesian Calibration of Low-Fidelity Models with Physics-Informed
-> Gaussian Process Priors*, submitted to the SIAM/ASA Journal on Uncertainty Quantification.
+> Gaussian Process Priors*.
 
 ## Contents
 
